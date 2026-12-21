@@ -26,6 +26,7 @@ from .const import (
     ATTR_CURRENT_FABRIC_INDEX,
     ATTR_FABRICS,
     ATTR_HUMAN_COUNT,
+    ATTR_INSTALL_MODE,
     ATTR_LEARNING_DURATION,
     ATTR_LEARNING_REPORT_TIMEOUT,
     ATTR_MAX_ZONES,
@@ -43,6 +44,7 @@ from .const import (
     EVENT_MOTION_DETECTED,
     GRID_COLS,
     GRID_ROWS,
+    INSTALL_MODE_TOP,
     INVERTED_REGIONS,
     LEARNING_DEFAULT_S,
     LEARNING_MARGIN_S,
@@ -50,17 +52,25 @@ from .const import (
     LOCATION_STOP_S,
     LOCATION_SUBSCRIPTION_S,
     LOGGER,
+    MAX_SOFTWARE_ZONES,
     MAX_ZONES,
     MOTION_EVENTS,
+    MOTION_PRESENCE,
     MOTION_UNRECOGNIZED,
     NABU_CASA_VENDOR_ID,
     REGIONS,
     SENSOR_ENDPOINT,
+    SOFTWARE_ZONE_TARGETS_ALL,
+    SOFTWARE_ZONE_TARGETS_PEOPLE,
+    TARGET_HOLD_DEFAULT_S,
+    TARGET_POSTURES,
+    TARGET_TYPES,
     TARGETS_EXPIRE_S,
     TARGETS_MIN_INTERVAL_S,
     WATCHED_ATTRIBUTES,
+    ZONE_OFF_DELAY_DEFAULT_S,
     ZONE_POLL_S,
-    cell_from_index,
+    cell_from_position,
     cells_to_mask,
     mask_to_cells,
     to_bytes,
@@ -73,7 +83,9 @@ class Zone:
 
     zone_id: int
     cells: list[list[int]]
-    enabled: bool = True
+    # field 3 of the zone struct: per Aqara's extension this enables proximity detection for the zone, it does not
+    # switch the zone off (it was exposed as `enabled` before 1.3.6)
+    proximity_detection: bool = True
     zone_type: int = 0
 
     def as_dict(self) -> dict[str, Any]:
@@ -81,21 +93,60 @@ class Zone:
         return {
             "id": self.zone_id,
             "type": self.zone_type,
-            "enabled": self.enabled,
+            "proximity_detection": self.proximity_detection,
             "cells": self.cells,
         }
 
     def as_payload(self) -> dict[str, Any]:
-        """Struct as the Matter server expects it (field labels of the vendor cluster)."""
-        # matterjs-server 1.5.6 renamed the fields. Each server ignores unknown labels.
+        """Struct as the Matter server expects it (field labels of the vendor cluster).
+
+        The server renamed the struct fields in matterjs-server#1269 (1.5.6); both spellings are
+        sent because the server maps the labels it knows and ignores the rest, so one payload
+        works on either side of the rename.
+        """
         mask = cells_to_mask(tuple(c) for c in self.cells)
         return {
             "zoneId": self.zone_id,
             "zoneType": self.zone_type,
             "zoneBitmask": mask,
-            "zoneProximityDetectionEnable": self.enabled,
-            "cells": mask,
-            "enabled": self.enabled,
+            "zoneProximityDetectionEnable": self.proximity_detection,
+            "cells": mask,  # label before matterjs-server 1.5.6
+            "enabled": self.proximity_detection,  # label before matterjs-server 1.5.6
+        }
+
+
+@dataclass
+class SoftwareZone:
+    """A rectangle in cm, in the sensor's own x/y frame, kept by Home Assistant rather than the device."""
+
+    zone_id: int
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+    name: str = ""
+    off_delay: float | None = None  # seconds; None follows the shared zone off delay
+    targets: str = SOFTWARE_ZONE_TARGETS_PEOPLE  # which targets count, see SOFTWARE_ZONE_TARGETS
+
+    def contains(self, x: int, y: int) -> bool:
+        """True when the position is inside the rectangle (edges included)."""
+        return self.x0 <= x <= self.x1 and self.y0 <= y <= self.y1
+
+    def counts(self, target: Target) -> bool:
+        """True when the target is one this zone counts and it is inside the rectangle."""
+        return (target.is_person or self.targets == SOFTWARE_ZONE_TARGETS_ALL) and self.contains(target.x, target.y)
+
+    def as_dict(self) -> dict[str, Any]:
+        """Dict for the zones sensor attributes and for storage."""
+        return {
+            "id": self.zone_id,
+            "name": self.name,
+            "x0": self.x0,
+            "y0": self.y0,
+            "x1": self.x1,
+            "y1": self.y1,
+            "off_delay": self.off_delay,
+            "targets": self.targets,
         }
 
 
@@ -110,6 +161,16 @@ class Target:
     col: int
     activity: str
     zone_id: int | None
+    kind: str = "person"
+    dynamic_points: int | None = None
+    micro_motion_points: int | None = None
+    tracking_state: int | None = None
+    posture: str | None = None
+
+    @property
+    def is_person(self) -> bool:
+        """False for targets the device classified as not a person (fan, pet, other)."""
+        return self.kind in ("person", "child")
 
     @property
     def zones(self) -> list[int]:
@@ -125,6 +186,11 @@ class Target:
             "row": self.row,
             "col": self.col,
             "activity": self.activity,
+            "type": self.kind,
+            "posture": self.posture,
+            "dynamic_points": self.dynamic_points,
+            "micro_motion_points": self.micro_motion_points,
+            "tracking_state": self.tracking_state,
             "zones": self.zones,
         }
 
@@ -148,7 +214,7 @@ def _event_payload(data: Any) -> Any:
 
 def _zone_signature(zones: list[Zone]) -> list[tuple[int, int, bool, tuple[tuple[int, int], ...]]]:
     return sorted(
-        (z.zone_id, z.zone_type, z.enabled, tuple(tuple(c) for c in sorted(z.cells))) for z in zones
+        (z.zone_id, z.zone_type, z.proximity_detection, tuple(tuple(c) for c in sorted(z.cells))) for z in zones
     )
 
 
@@ -163,26 +229,48 @@ def parse_zone(raw: Any) -> Zone | None:
     return Zone(
         zone_id=int(zone_id),
         cells=mask_to_cells(to_bytes(mask)),
-        enabled=bool(_get(raw, "zoneProximityDetectionEnable", "enabled", 3, default=True)),
+        proximity_detection=bool(_get(raw, "zoneProximityDetectionEnable", "enabled", 3, default=True)),
         zone_type=int(_get(raw, "zoneType", 1, default=0) or 0),
     )
 
 
-def parse_target(raw: Any) -> Target | None:
-    """Parse one entry of the LocationInfo targets list."""
+def parse_target(raw: Any, *, ceiling: bool = False) -> Target | None:
+    """Parse one entry of the Location event (``ceiling``: the unit is top-mounted, see cell_from_position).
+
+    Fields are read by Aqara's names (matterjs-server PR #1298), by the names earlier servers used and by tag.
+    Fields 3 to 5 are the tracking packet: dynamic point-cloud points, micro-motion point-cloud points and a
+    packed tracking state (firmware 1.1.8.2 sent a grid cell, an activity and a fall flag there instead). The
+    cell comes from x/y. A target counts as still while its dynamic point count is 0: per Aqara (PR #1298) that
+    count is above 0 for any noticeable movement, including moving in place, and 0 for micro-motion only such as
+    sitting quietly. (On 1.1.8.2 field 3 is a grid index, so such a unit always reads as active.)
+    """
     if not isinstance(raw, dict):
         return None
-    cell = int(_get(raw, "cell", 3, default=0) or 0)
-    row, col = cell_from_index(cell)
+    x = int(_get(raw, "targetXCoordinate", "x", 1, default=0) or 0)
+    y = int(_get(raw, "targetYCoordinate", "y", 2, default=0) or 0)
+    row, col = cell_from_position(x, y, ceiling=ceiling)
+    dynamic = _int_or_none(_get(raw, "dynPnts", "targetZCoordinate", "cell", 3, default=None))
+    posture = _int_or_none(_get(raw, "targetPosture", "zoneId", 7, default=None))
     return Target(
         target_id=int(_get(raw, "targetId", "targetID", 0, default=0) or 0),
-        x=int(_get(raw, "x", 1, default=0) or 0),
-        y=int(_get(raw, "y", 2, default=0) or 0),
+        x=x,
+        y=y,
         row=row,
         col=col,
-        activity=ACTIVITY_STATES.get(int(_get(raw, "activityState", 4, default=0) or 0), "unknown"),
-        zone_id=_zone_id(_get(raw, "inZoneID", "inZoneId", "zoneMask", 8, default=None)),
+        activity="unknown" if dynamic is None else ("still" if dynamic == 0 else "active"),
+        zone_id=_zone_id(_get(raw, "targetZoneId", "inZoneID", "inZoneId", "zoneMask", 8, default=None)),
+        kind=TARGET_TYPES.get(int(_get(raw, "targetType", "postureState", 6, default=0) or 0), "unknown"),
+        dynamic_points=dynamic,
+        micro_motion_points=_int_or_none(_get(raw, "mmsPnts", "targetVelocity", "activityState", 4, default=None)),
+        tracking_state=_int_or_none(
+            _get(raw, "trackingState", "targetSignalToNoiseRatio", "signalToNoiseRatio", "fallState", 5, default=None)
+        ),
+        posture=None if posture is None else TARGET_POSTURES.get(posture),
     )
+
+
+def _int_or_none(value: Any) -> int | None:
+    return int(value) if isinstance(value, int | float) else None
 
 
 def _zone_id(value: Any) -> int | None:
@@ -209,10 +297,19 @@ class FP400Node:
     zone_motion: dict[int, tuple[str, datetime]] = field(default_factory=dict)  # zone id -> (event, when)
     zone_names: dict[int, str] = field(default_factory=dict)
     save_zone_names: Callable[[dict[int, str]], None] | None = None
+    software_zones: list[SoftwareZone] = field(default_factory=list)
+    save_software_zones: Callable[[list[SoftwareZone]], None] | None = None
     learning_until: datetime | None = None
     learning_finished_at: datetime | None = None
     learning_zones: int | None = None  # zones on the device after the last learning run
     live_tracking: bool = False
+    # Per-zone occupancy (binary sensors): the reported state, what the zone's own events last said, and
+    # the delay before a zone is reported empty.
+    zone_occupied: dict[int, bool] = field(default_factory=dict)
+    zone_event_presence: dict[int, bool] = field(default_factory=dict)
+    zone_off_delay_s: float = ZONE_OFF_DELAY_DEFAULT_S
+    target_hold_s: float = TARGET_HOLD_DEFAULT_S
+    _zone_off_unsubs: dict[int, Callable[[], None]] = field(default_factory=dict)
     zones_pending: bool = False
     zones_error: str | None = None
     regions: dict[str, list[list[int]]] = field(default_factory=dict)
@@ -302,6 +399,51 @@ class FP400Node:
             self.zone_names.pop(zone_id, None)
         if self.save_zone_names is not None:
             self.save_zone_names(dict(self.zone_names))
+        self._notify()
+
+    @callback
+    def set_software_zones(self, zones: list[SoftwareZone]) -> None:
+        """Replace the software zones (rectangles are put in min/max order)."""
+        ids = [zone.zone_id for zone in zones]
+        if len(set(ids)) != len(ids):
+            raise ValueError("software zone ids must be unique")
+        if len(zones) > MAX_SOFTWARE_ZONES:
+            raise ValueError(f"at most {MAX_SOFTWARE_ZONES} software zones are supported")
+        old = {z.zone_id: z for z in self.software_zones}
+        new = sorted(
+            (
+                SoftwareZone(
+                    z.zone_id,
+                    min(z.x0, z.x1),
+                    min(z.y0, z.y1),
+                    max(z.x0, z.x1),
+                    max(z.y0, z.y1),
+                    z.name,
+                    z.off_delay,
+                    z.targets,
+                )
+                for z in zones
+            ),
+            key=lambda z: z.zone_id,
+        )
+        for zone in new:
+            if zone.x1 <= zone.x0 or zone.y1 <= zone.y0:
+                raise ValueError(f"software zone {zone.zone_id} has no area")
+        self.software_zones = new
+        for zone in new:  # a wait armed with the old delay, rectangle or targets must not outlive the change
+            before = old.get(zone.zone_id)
+            if before is not None and (
+                before.off_delay,
+                before.x0,
+                before.y0,
+                before.x1,
+                before.y1,
+                before.targets,
+            ) != (zone.off_delay, zone.x0, zone.y0, zone.x1, zone.y1, zone.targets):
+                self._cancel_zone_off(-zone.zone_id)
+        if self.save_software_zones is not None:
+            self.save_software_zones(list(self.software_zones))
+        self._update_zone_occupancy()
         self._notify()
 
     @property
@@ -402,6 +544,9 @@ class FP400Node:
         if self._learning_unsub is not None:
             self._learning_unsub()
             self._learning_unsub = None
+        for unsub in self._zone_off_unsubs.values():
+            unsub()
+        self._zone_off_unsubs.clear()
 
     @callback
     def add_listener(self, listener: Callable[[], None], targets: bool = False) -> Callable[[], None]:
@@ -416,8 +561,7 @@ class FP400Node:
 
     @callback
     def _notify(self) -> None:
-        # Not counted against the position throttle: it runs for unrelated reasons (zone polls,
-        # attribute pushes), and a pending throttled write would only repeat current data.
+        self._update_zone_occupancy()
         for listener in (*self._listeners, *self._target_listeners):
             listener()
 
@@ -429,6 +573,9 @@ class FP400Node:
         write at its end, which publishes whatever frame is latest by then: no position is
         left unpublished, and a burst still ends on the newest data.
         """
+        if self._update_zone_occupancy():
+            for listener in self._listeners:
+                listener()
         if self._targets_notify_unsub is not None:
             return  # a write is already scheduled and will carry this frame
         now = self.hass.loop.time()
@@ -453,6 +600,101 @@ class FP400Node:
         for listener in self._target_listeners:
             listener()
 
+    # ---- per-zone occupancy ----------------------------------------------
+
+    @property
+    def zone_occupancy_source(self) -> str:
+        """Where the per-zone occupancy comes from: tracked targets while live tracking is on, else zone events."""
+        return "tracking" if self.live_tracking else "events"
+
+    def _zone_has_person(self, zone: Zone) -> bool:
+        """True while a tracked person is inside the zone (the device's zone id, or the position's cell)."""
+        cells = {(row, col) for row, col in zone.cells}
+        return any(t.is_person and (t.zone_id == zone.zone_id or (t.row, t.col) in cells) for t in self.targets)
+
+    @callback
+    def _update_zone_occupancy(self) -> bool:
+        """Recompute every zone's occupancy; True when a reported state changed.
+
+        Occupied while a tracked person is in the zone (live tracking on; the targets are dropped when
+        the device reports the room empty) or, with live tracking off, after the zone's own enter event
+        while the device reports the room occupied. Going empty is delayed by zone_off_delay_s;
+        presence in the meantime cancels it.
+        """
+        changed = False
+        # Software zones share these tables under their negated id (device zone ids are 1..8).
+        zone_ids = {zone.zone_id for zone in self.zones} | {-zone.zone_id for zone in self.software_zones}
+        for zone_id in [z for z in self.zone_occupied if z not in zone_ids]:  # zone deleted
+            self._cancel_zone_off(zone_id)
+            self.zone_occupied.pop(zone_id)
+            self.zone_event_presence.pop(zone_id, None)
+            changed = True
+        for zone_id in [z for z in self.zone_motion if z not in zone_ids]:
+            # A zone created later with the same id is a different zone: it starts without a last motion.
+            del self.zone_motion[zone_id]
+        room_occupied = self._room_occupied
+        presence = []
+        for zone in self.zones:
+            if self.live_tracking:
+                present = self._zone_has_person(zone)
+            else:
+                present = room_occupied and self.zone_event_presence.get(zone.zone_id, False)
+            presence.append((zone.zone_id, present))
+        for soft in self.software_zones:  # positions only: nothing to match without the stream
+            present = self.live_tracking and any(soft.counts(t) for t in self.targets)
+            presence.append((-soft.zone_id, present))
+        for zone_id, present in presence:
+            reported = self.zone_occupied.get(zone_id, False)
+            if present:
+                self._cancel_zone_off(zone_id)
+                if not reported:
+                    self.zone_occupied[zone_id] = True
+                    changed = True
+            elif reported and zone_id not in self._zone_off_unsubs:
+                delay = self._off_delay(zone_id)
+                if delay <= 0:
+                    self.zone_occupied[zone_id] = False
+                    changed = True
+                else:
+                    self._zone_off_unsubs[zone_id] = async_call_later(
+                        self.hass, delay, partial(self._zone_off, zone_id)
+                    )
+            elif not reported and zone_id not in self.zone_occupied:
+                self.zone_occupied[zone_id] = False
+                changed = True
+        return changed
+
+    def _off_delay(self, zone_id: int) -> float:
+        """Seconds a zone stays on after the last sign of someone: its own for a software zone, else the shared one."""
+        if zone_id < 0:
+            soft = next((z for z in self.software_zones if z.zone_id == -zone_id), None)
+            if soft is not None and soft.off_delay is not None:
+                return soft.off_delay
+        return self.zone_off_delay_s
+
+    @callback
+    def _cancel_zone_off(self, zone_id: int) -> None:
+        if unsub := self._zone_off_unsubs.pop(zone_id, None):
+            unsub()
+
+    @callback
+    def _zone_off(self, zone_id: int, _now: datetime) -> None:
+        """The off delay ran out without presence returning (presence cancels the timer)."""
+        self._zone_off_unsubs.pop(zone_id, None)
+        if self.zone_occupied.get(zone_id):
+            self.zone_occupied[zone_id] = False
+            self._notify()
+
+    @callback
+    def set_zone_off_delay(self, seconds: float) -> None:
+        """Change the off delay; a shorter one is applied to zones already waiting to go empty."""
+        self.zone_off_delay_s = max(0.0, seconds)
+        for zone_id in list(self._zone_off_unsubs):
+            if zone_id < 0 and any(z.zone_id == -zone_id and z.off_delay is not None for z in self.software_zones):
+                continue  # a software zone with its own delay does not follow the shared one
+            self._cancel_zone_off(zone_id)
+        self._notify()
+
     @callback
     def _cancel_targets_notify(self) -> None:
         if self._targets_notify_unsub is not None:
@@ -473,16 +715,30 @@ class FP400Node:
         occupied = self._attr(SENSOR_ENDPOINT, CLUSTER_OCCUPANCY_SENSING, 0)
         return occupied is None or bool(occupied)
 
+    @property
+    def _targets_stale(self) -> bool:
+        """True while the device says nobody is there, so nothing vouches for the positions."""
+        if not self._room_occupied:
+            return True
+        # With a hold, a people count of 0 no longer drops the positions at once; it starts the hold.
+        return self.target_hold_s > 0 and self.human_count == 0
+
+    @property
+    def _targets_expire_s(self) -> float:
+        return self.target_hold_s if self.target_hold_s > 0 else TARGETS_EXPIRE_S
+
     @callback
     def _schedule_target_expiry(self) -> None:
-        """While the room reports empty, expire positions the stream stops refreshing.
+        """While the device reports nobody, expire positions the stream stops refreshing.
 
         The occupancy clear runs when the room empties, but a LocationInfo frame can still
         arrive right after it (seen ~0.1 s later); without this, that target stays forever.
+        With a target hold set, this is also what ends the hold: it runs from the moment the
+        device reports nobody, and every frame after that restarts it.
         """
         self._cancel_target_expiry()
-        if self.targets and not self._room_occupied:
-            self._expire_targets_unsub = async_call_later(self.hass, TARGETS_EXPIRE_S, self._expire_targets)
+        if self.targets and self._targets_stale:
+            self._expire_targets_unsub = async_call_later(self.hass, self._targets_expire_s, self._expire_targets)
 
     @callback
     def _cancel_target_expiry(self) -> None:
@@ -493,12 +749,24 @@ class FP400Node:
     @callback
     def _expire_targets(self, _now: datetime) -> None:
         self._expire_targets_unsub = None
-        if not self._room_occupied:
+        if self._targets_stale:
             LOGGER.debug(
-                "%s: no position update for %ss in an empty room; dropping targets", self.name, TARGETS_EXPIRE_S
+                "%s: no position update for %ss while the device reports nobody; dropping targets",
+                self.name,
+                self._targets_expire_s,
             )
             self._clear_targets()
             self._notify()
+
+    @callback
+    def set_target_hold(self, seconds: float) -> None:
+        """Change how long the last positions are kept after the device reports nobody (0 = not at all)."""
+        self.target_hold_s = max(0.0, seconds)
+        if self.target_hold_s <= 0 and self.human_count == 0:
+            self._clear_targets()  # what the people count of 0 would have done without a hold
+        else:
+            self._schedule_target_expiry()
+        self._notify()
 
     # ---- incoming data ---------------------------------------------------
 
@@ -628,9 +896,13 @@ class FP400Node:
     @callback
     def _refresh_regions(self) -> None:
         """Decode the cached region bitmasks into cell lists."""
-        for key, attribute in REGIONS.items():
-            raw = self._attr(SENSOR_ENDPOINT, CLUSTER_CONFIG, attribute)
-            self.regions[key] = self._region_cells(key, to_bytes(raw)) if raw else []
+        for key in REGIONS:
+            self._refresh_region(key)
+
+    @callback
+    def _refresh_region(self, key: str) -> None:
+        raw = self._attr(SENSOR_ENDPOINT, CLUSTER_CONFIG, REGIONS[key])
+        self.regions[key] = self._region_cells(key, to_bytes(raw)) if raw else []
 
     async def async_read_regions(self) -> None:
         """Read the region bitmasks from the device (subscription misses their changes)."""
@@ -655,6 +927,8 @@ class FP400Node:
             # (the device would then see nobody at all).
             cells = [[r, c] for r in range(GRID_ROWS) for c in range(GRID_COLS)]
         mask = self._region_mask(key, cells)
+        path = f"{SENSOR_ENDPOINT}/{CLUSTER_CONFIG}/{REGIONS[key]}"
+        previous = self.node.node_data.attributes.get(path)
         self.regions[key] = self._region_cells(key, mask)
         self.regions_pending[key] = True
         self.regions_error[key] = None
@@ -662,31 +936,45 @@ class FP400Node:
         try:
             await self.async_write_config(REGIONS[key], base64.b64encode(mask).decode())
         except Exception as err:
+            # Show what the device really has, not the rejected drawing.
+            self._refresh_region(key)
             self.regions_pending[key] = False
             self.regions_error[key] = str(err)
             self._notify()
             raise
         self.hass.async_create_background_task(
-            self._async_verify_region(key, mask), f"{self.name} verify region {key}"
+            self._async_verify_region(key, mask, previous), f"{self.name} verify region {key}"
         )
 
-    async def _async_verify_region(self, key: str, expected: bytes) -> None:
+    async def _async_verify_region(self, key: str, expected: bytes, previous: Any) -> None:
         want = self._region_cells(key, expected)
+        path = f"{SENSOR_ENDPOINT}/{CLUSTER_CONFIG}/{REGIONS[key]}"
+        got = None
         for delay in (0.5, 1, 1.5, 2, 3):
             await asyncio.sleep(delay)
-            path = f"{SENSOR_ENDPOINT}/{CLUSTER_CONFIG}/{REGIONS[key]}"
             try:
                 result = await self.matter_client.read_attribute(self.node_id, path)
             except Exception:
                 continue
             got = result.get(path) if isinstance(result, dict) else None
             if got is not None and self._region_cells(key, to_bytes(got)) == want:
+                self.node.node_data.attributes[path] = got
                 self.regions[key], self.regions_pending[key], self.regions_error[key] = want, False, None
                 self._notify()
                 return
         self.regions_pending[key] = False
-        self.regions_error[key] = "device kept a different region"
-        LOGGER.warning("%s: region %s did not read back as written", self.name, key)
+        if got is None:
+            # Nothing read back: fall back to the last value we knew the device had
+            # (the successful write mirrored the new one into the cache).
+            self.node.node_data.attributes[path] = previous
+            self.regions_error[key] = "could not read the region back from the device"
+            self._refresh_region(key)
+        else:
+            # The device kept something else; show that rather than the drawing.
+            self.node.node_data.attributes[path] = got
+            self._refresh_region(key)
+            self.regions_error[key] = "device kept a different region"
+        LOGGER.warning("%s: region %s did not read back as written: %s", self.name, key, self.regions_error[key])
         self._notify()
 
     @callback
@@ -727,15 +1015,23 @@ class FP400Node:
 
     def _handle_attribute_updated(self, cluster: int, attribute: int) -> None:
         # _on_attribute_updated has stored the new value in node_data; read it from there.
+        if cluster == CLUSTER_OCCUPANCY_SENSING and not self._attr(SENSOR_ENDPOINT, cluster, 0):
+            # Nobody is in any zone any more, whatever the last enter/access event said.
+            self.zone_event_presence.clear()
         if (cluster == CLUSTER_RADAR and attribute == ATTR_HUMAN_COUNT and self.human_count == 0) or (
             cluster == CLUSTER_OCCUPANCY_SENSING and not self._attr(SENSOR_ENDPOINT, cluster, 0)
         ):
             # The stream has no "room is empty" message: the last positions would stay forever.
-            self._clear_targets()
+            if self.target_hold_s > 0:
+                # The device also reports nobody for someone sitting still, and sends no positions
+                # while they do: keep the last ones for the hold time instead.
+                self._schedule_target_expiry()
+            else:
+                self._clear_targets()
             self._notify()
             return
-        if cluster == CLUSTER_OCCUPANCY_SENSING:
-            self._schedule_target_expiry()  # occupied again: the stream's positions are current
+        if cluster == CLUSTER_OCCUPANCY_SENSING or (cluster == CLUSTER_RADAR and attribute == ATTR_HUMAN_COUNT):
+            self._schedule_target_expiry()  # somebody again: the stream's positions are current
         if cluster == CLUSTER_CONFIG and attribute == ATTR_ZONES:
             if not self.zones_pending:  # a local write is being verified; don't show the old list
                 self._refresh_zones()
@@ -756,13 +1052,28 @@ class FP400Node:
         if data.cluster_id == CLUSTER_LOCATION and data.event_id == EVENT_LOCATION_INFO:
             if data.endpoint_id != SENSOR_ENDPOINT:
                 return
-            raw_targets = _get(payload, "targets", 0, default=[]) if isinstance(payload, dict) else []
-            self.targets = [t for t in (parse_target(item) for item in raw_targets or []) if t is not None]
-            self.targets_updated = dt_util.utcnow()
-            self._schedule_target_expiry()
+            raw_targets = _get(payload, "location", "targets", 0, default=[]) if isinstance(payload, dict) else []
+            ceiling = self.config_attr(ATTR_INSTALL_MODE) == INSTALL_MODE_TOP
+            parsed = (parse_target(item, ceiling=ceiling) for item in raw_targets or [])
+            fresh = [t for t in parsed if t is not None]
+            if fresh or self.target_hold_s <= 0:
+                self.targets = fresh
+                self.targets_updated = dt_util.utcnow()
+                self._schedule_target_expiry()
+            else:
+                # With a hold, an empty frame keeps the targets that were still in their last frame: the
+                # device can end the track of someone who stays put (in #33 a seated person lying down),
+                # while someone walking out is active in their last frame and goes at once. The hold
+                # then decides; an empty frame does not restart it, so repeated ones cannot keep a target.
+                held = [t for t in self.targets if t.activity == "still"]
+                if held != self.targets:
+                    self.targets = held
+                    self.targets_updated = dt_util.utcnow()
+                if self._expire_targets_unsub is None:
+                    self._schedule_target_expiry()
             self._notify_targets()
         elif data.cluster_id == CLUSTER_RADAR and data.event_id == EVENT_MOTION_DETECTED:
-            code = _get(payload, "motion", 0, default=None) if isinstance(payload, dict) else payload
+            code = _get(payload, "state", "motion", 0, default=None) if isinstance(payload, dict) else payload
             if not isinstance(code, int | str) or (isinstance(code, str) and not code.isdigit()):
                 LOGGER.debug("%s: unexpected MotionDetected payload %r", self.name, data.data)
                 return
@@ -780,6 +1091,8 @@ class FP400Node:
             self.last_motion_at = dt_util.utcnow()
             if self.last_motion_zone is not None:
                 self.zone_motion[self.last_motion_zone] = (self.last_motion, self.last_motion_at)
+                if (presence := MOTION_PRESENCE.get(self.last_motion)) is not None:
+                    self.zone_event_presence[self.last_motion_zone] = presence
             self._notify()
 
     # ---- commands --------------------------------------------------------
@@ -855,14 +1168,15 @@ class FP400Node:
         if any(t.target_id == target_id for t in self.targets):
             self.targets = [t for t in self.targets if t.target_id != target_id]
             self.targets_updated = dt_util.utcnow()
-            self._flush_targets()  # a user action: show it at once, not at the next slot
+            self._cancel_targets_notify()
+            self._notify()
 
     async def async_subscribe_location(self, timeout: int = LOCATION_SUBSCRIPTION_S) -> None:
         """Ask the device to stream LocationInfo events for `timeout` seconds."""
         await self._command(CLUSTER_LOCATION, "SubscribeLocationData", {"timeout": timeout})
 
     async def async_set_live_tracking(self, enabled: bool) -> None:
-        """Keep the location stream alive while enabled."""
+        """Keep the location stream alive while enabled; end it when disabled."""
         self.live_tracking = enabled
         if self._renew_task:
             self._renew_task.cancel()
@@ -905,6 +1219,8 @@ class FP400Node:
     @staticmethod
     def _check_status(result: Any) -> None:
         """Raise on a non-zero zone command status."""
+        # The response struct's single field is labelled "status" before matterjs-server 1.6.0
+        # and "errorCode" from then on; tag 0 covers servers that key by tag.
         status = None
         if isinstance(result, dict):
             status = _get(result, "status", "errorCode", 0, default=None)

@@ -61,6 +61,7 @@ ATTR_DETECTION_DIRECTION = 46
 ATTR_PROXIMITY_LEVEL = 47
 
 INSTALL_MODES = {0: "unknown", 1: "side_mount", 2: "top_mount"}
+INSTALL_MODE_TOP = 2
 SIDE_INSTALLS = {0: "unknown", 1: "wall", 2: "left_corner", 3: "right_corner"}
 COORDINATE_REVERSE = {0: "disabled", 1: "enabled", 2: "auto"}
 DETECTION_DIRECTIONS = {0: "omnidirectional", 1: "left_right"}
@@ -125,6 +126,10 @@ LOCATION_STOP_S = 1  # Replace the active stream with a subscription that expire
 # Once the room reports empty, drop positions the stream has not refreshed for this long.
 # A LocationInfo frame can land just after the occupancy clear, and nothing else removes it.
 TARGETS_EXPIRE_S = 30
+# Optional: keep the last positions this long after the device reports nobody (0 = drop them at once).
+# The device can lose a person who sits still and sends no positions while they do.
+TARGET_HOLD_DEFAULT_S = 0
+TARGET_HOLD_MAX_S = 3600
 # The position stream sends ~7 frames/s while someone moves. Write the position entities at
 # most this often (2/s), always finishing on the latest frame: keeps the card live while
 # cutting the state writes (and the Recorder rows) by about three quarters.
@@ -132,6 +137,26 @@ TARGETS_MIN_INTERVAL_S = 0.5
 ZONE_POLL_S = 120  # re-read zones; the device does not push attr 16 changes (e.g. zones set in the Aqara app)
 
 ACTIVITY_STATES = {0: "unknown", 1: "active", 2: "still"}
+# Target struct of the Location event, per Aqara's manufacturer extension (matterjs-server PRs #1269 and #1298):
+# 0 id, 1 x, 2 y, 3 dynamic point-cloud points, 4 micro-motion point-cloud points, 5 packed tracking state,
+# 6 target type, 7 posture, 8 zone id (0 = in no configured zone). Firmware 1.1.8.2 sent a grid index, an
+# activity and a fall flag in fields 3 to 5 instead. Enums use 254 for unknown and 255 for invalid.
+# Types other than person are reported only while "AI Enhanced Person Detection" (attr 41) is on.
+TARGET_TYPES = {
+    0: "person",
+    1: "not_person",
+    2: "fan",
+    3: "pet",
+    4: "curtain",
+    5: "green_plants",
+    6: "sweeper",
+    7: "air_purifier",
+    8: "child",
+    254: "unknown",
+    255: "unknown",
+}
+# 254 (unknown) and 255 (invalid) are reported as no posture.
+TARGET_POSTURES = {0: "walk", 1: "sit", 2: "stand", 3: "lie", 4: "fall", 5: "suspected_fall"}
 MOTION_EVENTS = {
     0: "enter",
     1: "left",
@@ -146,6 +171,22 @@ MOTION_EVENTS = {
 # update). Not "unknown": that would read like Home Assistant's own unknown state.
 MOTION_UNRECOGNIZED = "unrecognized"
 MOTION_OPTIONS = [*MOTION_EVENTS.values(), MOTION_UNRECOGNIZED]
+# What a zone's MotionDetected event says about presence inside it (the fallback for the per-zone
+# occupancy sensors while live tracking is off): the "in"/enter codes put someone in the zone, the
+# "out"/left codes take them out. access/away only say someone moves towards or away from the sensor,
+# wherever they are: they leave the zone's presence as it was.
+MOTION_PRESENCE = {
+    "enter": True,
+    "left_in": True,
+    "right_in": True,
+    "left": False,
+    "right_out": False,
+    "left_out": False,
+}
+# Per-zone occupancy: how long a zone stays occupied after the last sign of someone in it, so a
+# tracker dropout or a slow leave event does not flap the sensor. Adjustable with the number entity.
+ZONE_OFF_DELAY_DEFAULT_S = 30
+ZONE_OFF_DELAY_MAX_S = 600
 
 CONF_NODE_ID = "node_id"
 
@@ -157,8 +198,21 @@ SERVICE_SUBSCRIBE_LOCATION = "subscribe_location"
 SERVICE_START_LEARNING = "start_learning"
 SERVICE_REMOVE_TARGET = "remove_target"
 SERVICE_SET_ZONE_NAME = "set_zone_name"
+SERVICE_SET_SOFTWARE_ZONES = "set_software_zones"
 
 CONF_ZONE_NAMES = "zone_names"  # entry data: {serial: {zone id: name}}
+CONF_SOFTWARE_ZONES = "software_zones"  # entry data: {serial: [{"id", "name", "x0", "y0", "x1", "y1", ...}]}
+# Software zones: rectangles in cm that the integration matches tracked positions against. They are not
+# stored on the device, so they are not limited to its 50 cm cells or its zone count.
+MAX_SOFTWARE_ZONES = 16
+SOFTWARE_ZONE_LIMIT_CM = 2000  # coordinates outside +/- this are certainly a typo
+# Which tracked targets a software zone counts: "people" (classified person or child, the default) or "all"
+# (any target, whatever the device classified it as). The device can report a person as unknown for the first
+# seconds of a walk-in, or as a pet while they sit still behind a partition; "all" keeps those, at the cost of
+# counting a fan or a curtain that moves inside the rectangle.
+SOFTWARE_ZONE_TARGETS_PEOPLE = "people"
+SOFTWARE_ZONE_TARGETS_ALL = "all"
+SOFTWARE_ZONE_TARGETS = [SOFTWARE_ZONE_TARGETS_PEOPLE, SOFTWARE_ZONE_TARGETS_ALL]
 LEARNING_DEFAULT_S = 30
 LEARNING_MARGIN_S = 5  # read the zones back this long after the device should be done
 ZONE_NAME_MAX = 32
@@ -197,6 +251,24 @@ def to_bytes(value: object) -> bytes:
     raise ValueError(f"unsupported bitmask value {value!r}")
 
 
-def cell_from_index(cell: int) -> tuple[int, int]:
-    """Split the LocationInfo cell field (row << 8 | col)."""
-    return cell >> 8, cell & 0xFF
+CELL_CM = 50
+AHEAD_COL = 8
+# Ceiling (top) mount: the device looks down from the middle of a 16 x 16 window that is rows 2..17 of the
+# mask, with the sensor on the line between rows 9 and 10 (and columns 7 and 8). y is signed there; +y runs
+# towards row 17 and -x towards column 15, the same way as on a wall (issue #20, three measured positions).
+CEILING_ROW0 = 2
+CEILING_ROWS = 16
+CEILING_CENTRE_ROW = CEILING_ROW0 + CEILING_ROWS // 2
+
+
+def cell_from_position(x: int, y: int, *, ceiling: bool = False) -> tuple[int, int]:
+    """Grid cell of a position in cm: row 0 nearest the sensor, column 8 straight ahead, columns grow as x decreases.
+
+    On a ceiling the rows count from the middle of the 16-row window instead.
+    """
+    if ceiling:
+        row = min(max(CEILING_CENTRE_ROW + y // CELL_CM, CEILING_ROW0), CEILING_ROW0 + CEILING_ROWS - 1)
+    else:
+        row = min(max(y // CELL_CM, 0), GRID_ROWS - 1)
+    col = min(max(AHEAD_COL - round((x + CELL_CM / 2) / CELL_CM), 0), GRID_COLS - 1)
+    return row, col
