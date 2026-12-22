@@ -121,6 +121,7 @@ MAX_TARGETS = 3  # number of per-target x/y sensors created
 
 LOCATION_SUBSCRIPTION_S = 3600  # device maximum
 LOCATION_RENEW_S = 3300
+LOCATION_STOP_S = 1  # Replace the active stream with a subscription that expires immediately.
 # Once the room reports empty, drop positions the stream has not refreshed for this long.
 # A LocationInfo frame can land just after the occupancy clear, and nothing else removes it.
 TARGETS_EXPIRE_S = 30

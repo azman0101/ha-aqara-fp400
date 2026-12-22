@@ -47,6 +47,7 @@ from .const import (
     LEARNING_DEFAULT_S,
     LEARNING_MARGIN_S,
     LOCATION_RENEW_S,
+    LOCATION_STOP_S,
     LOCATION_SUBSCRIPTION_S,
     LOGGER,
     MAX_ZONES,
@@ -86,10 +87,14 @@ class Zone:
 
     def as_payload(self) -> dict[str, Any]:
         """Struct as the Matter server expects it (field labels of the vendor cluster)."""
+        # matterjs-server 1.5.6 renamed the fields. Each server ignores unknown labels.
+        mask = cells_to_mask(tuple(c) for c in self.cells)
         return {
             "zoneId": self.zone_id,
             "zoneType": self.zone_type,
-            "cells": cells_to_mask(tuple(c) for c in self.cells),
+            "zoneBitmask": mask,
+            "zoneProximityDetectionEnable": self.enabled,
+            "cells": mask,
             "enabled": self.enabled,
         }
 
@@ -152,13 +157,13 @@ def parse_zone(raw: Any) -> Zone | None:
     if not isinstance(raw, dict):
         return None
     zone_id = _get(raw, "zoneId", "zoneID", 0)
-    mask = _get(raw, "cells", 2)
+    mask = _get(raw, "zoneBitmask", "cells", 2)
     if zone_id is None or mask is None:
         return None
     return Zone(
         zone_id=int(zone_id),
         cells=mask_to_cells(to_bytes(mask)),
-        enabled=bool(_get(raw, "enabled", 3, default=True)),
+        enabled=bool(_get(raw, "zoneProximityDetectionEnable", "enabled", 3, default=True)),
         zone_type=int(_get(raw, "zoneType", 1, default=0) or 0),
     )
 
@@ -864,6 +869,10 @@ class FP400Node:
             self._renew_task = None
         if not enabled:
             self._clear_targets()  # nothing updates them any more
+            try:
+                await self.async_subscribe_location(LOCATION_STOP_S)
+            except HomeAssistantError as err:
+                LOGGER.debug("%s: ending the location stream failed: %s", self.name, err)
         if enabled:
             self._renew_task = self.hass.async_create_background_task(
                 self._renew_loop(), f"{self.name} location stream"
@@ -898,9 +907,9 @@ class FP400Node:
         """Raise on a non-zero zone command status."""
         status = None
         if isinstance(result, dict):
-            status = _get(result, "status", 0, default=None)
+            status = _get(result, "status", "errorCode", 0, default=None)
             if status is None and "Any" in result and isinstance(result["Any"], dict):
-                status = _get(result["Any"], "status", 0, default=None)
+                status = _get(result["Any"], "status", "errorCode", 0, default=None)
         if status not in (None, 0):
             names = {
                 1: "invalid argument",

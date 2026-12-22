@@ -53,6 +53,7 @@ async def test_entities(hass: HomeAssistant, fp400) -> None:
     assert zones.state == "1"
     assert zones.attributes["zones"] == [{"id": 1, "type": 0, "enabled": True, "cells": [[4, 8], [4, 9]], "name": None}]
     assert hass.states.get("sensor.aqara_spatial_multi_sensor_fp400_radar_tracked_people").state == "0"
+    assert matter_client.send_command.call_args.kwargs["payload"] == {"timeout": 1}
     assert hass.states.get("switch.aqara_spatial_multi_sensor_fp400_radar_live_tracking").state == "off"
     assert hass.states.get("button.aqara_spatial_multi_sensor_fp400_radar_clear_zones") is not None
 
@@ -150,6 +151,9 @@ async def test_set_zones_service(hass: HomeAssistant, matter_client: MagicMock, 
     assert call.kwargs["command_name"] == "SetZones"
     zones = call.kwargs["payload"]["zones"]
     assert [z["zoneId"] for z in zones] == [2, 5]
+    assert zones[1]["zoneBitmask"] == zones[1]["cells"]
+    assert zones[1]["zoneProximityDetectionEnable"] is False
+    assert zones[0]["zoneProximityDetectionEnable"] is True
     mask = zones[0]["cells"]
     assert len(mask) == 40
     # rows 3-4, cols 6-10 -> bits row*16+col
@@ -672,3 +676,16 @@ async def test_position_writes_are_throttled(hass: HomeAssistant, matter_client:
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=1))
     await hass.async_block_till_done()
     assert writes == [10, 50]  # one write, carrying the latest frame
+
+
+@pytest.mark.parametrize("response", [{"errorCode": 5}, {"Any": {"errorCode": 5}}])
+async def test_set_zones_error_code_label(hass: HomeAssistant, matter_client: MagicMock, fp400, response) -> None:
+    """Surface rejections from matterjs-server 1.6 even for wrapped responses."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    call = {"device_id": _radar_device(hass), "zones": [{"id": 2, "cells": "3-4,6-10"}]}
+    matter_client.send_command.return_value = response
+    with pytest.raises(HomeAssistantError, match="duplicate zone id"):
+        await hass.services.async_call("aqara_fp400", "set_zones", call, blocking=True)
+    matter_client.send_command.return_value = {"errorCode": 0}
+    await hass.services.async_call("aqara_fp400", "set_zones", call, blocking=True)
