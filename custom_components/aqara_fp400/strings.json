@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "description": "Adds zones, live target positions and setup commands for every Aqara FP400 known to the Matter integration."
+        "description": "Adds zones, live target positions and setup commands for every Aqara FP400 known to the Matter integration. A setup from before 1.4.0 (integration aqara_fp400) is taken over: its device, entities and zone names move to this entry."
       }
     },
     "abort": {
@@ -142,6 +142,20 @@
     "number": {
       "install_height": {
         "name": "Install height"
+      },
+      "zone_off_delay": {
+        "name": "Zone occupancy off delay"
+      },
+      "target_hold": {
+        "name": "Target hold"
+      }
+    },
+    "binary_sensor": {
+      "zone_occupancy": {
+        "name": "Zone {id} occupancy"
+      },
+      "software_zone_occupancy": {
+        "name": "Software zone {id} occupancy"
       }
     }
   },
@@ -255,6 +269,20 @@
         "name": {
           "name": "Name",
           "description": "The name; leave empty to clear it."
+        }
+      }
+    },
+    "set_software_zones": {
+      "name": "Set software zones",
+      "description": "Replaces the software zones: rectangles in cm in the sensor's own x/y frame that Home Assistant matches against the tracked positions. Each one gets an occupancy sensor. They need live tracking and are kept by Home Assistant, not on the device. The zone card draws them on its Software layer.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The FP400."
+        },
+        "zones": {
+          "name": "Zones",
+          "description": "The full list. Each item has id (1-16), x0, y0, x1, y1 in cm and an optional name, an optional off_delay in seconds (default: the shared zone occupancy off delay) and an optional targets, people (default: person or child) or all (every tracked target); an empty list removes them all."
         }
       }
     }

@@ -2,28 +2,28 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.components.sensor import RestoreSensor, SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import DEGREE, EntityCategory, UnitOfLength
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from . import SIGNAL_NEW_NODE, FP400ConfigEntry
 from .const import (
     ACTIVITY_STATES,
     ATTR_INSTALL_ANGLE,
     ATTR_INSTALL_STATUS,
-    DOMAIN,
     GRID_COLS,
     GRID_ROWS,
     INSTALL_STATUSES,
     MAX_TARGETS,
     MOTION_OPTIONS,
 )
-from .entity import FP400Entity
+from .entity import FP400Entity, FP400ZoneEntity, follow_zones
 from .node import FP400Node
 
 
@@ -48,39 +48,11 @@ async def async_setup_entry(
             entities.append(TargetAxisSensor(fp, index, "x"))
             entities.append(TargetAxisSensor(fp, index, "y"))
         async_add_entities(entities)
-        _follow_zones(hass, entry, fp, async_add_entities)
+        follow_zones(hass, entry, fp, async_add_entities, "sensor", ZoneMotionSensor)
 
     for fp in entry.runtime_data.nodes.values():
         _add(fp)
     entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_NEW_NODE, _add))
-
-
-@callback
-def _follow_zones(
-    hass: HomeAssistant, entry: FP400ConfigEntry, fp: FP400Node, async_add_entities: AddEntitiesCallback
-) -> None:
-    """Keep one last-motion sensor per configured zone: added and removed with the zones."""
-    present: dict[int, ZoneMotionSensor] = {}
-
-    @callback
-    def sync() -> None:
-        wanted = {zone.zone_id for zone in fp.zones}
-        if new := sorted(wanted - present.keys()):
-            entities = [ZoneMotionSensor(fp, zone_id) for zone_id in new]
-            present.update({e.zone_id: e for e in entities})
-            async_add_entities(entities)
-        for zone_id in sorted(present.keys() - wanted):
-            entity = present.pop(zone_id)
-            hass.async_create_task(_remove(entity))
-
-    async def _remove(entity: ZoneMotionSensor) -> None:
-        await entity.async_remove(force_remove=True)
-        registry = er.async_get(hass)
-        if entity_id := registry.async_get_entity_id("sensor", DOMAIN, entity.unique_id):
-            registry.async_remove(entity_id)
-
-    entry.async_on_unload(fp.add_listener(sync))
-    sync()
 
 
 class ZonesSensor(FP400Entity, SensorEntity):
@@ -88,7 +60,7 @@ class ZonesSensor(FP400Entity, SensorEntity):
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_icon = "mdi:vector-square"
-    _unrecorded_attributes = frozenset({"zones", "zone_endpoints"})
+    _unrecorded_attributes = frozenset({"zones", "zone_endpoints", "software_zones"})
 
     def __init__(self, fp: FP400Node) -> None:
         super().__init__(fp, "zones")
@@ -101,6 +73,7 @@ class ZonesSensor(FP400Entity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
             "zones": [{**zone.as_dict(), "name": self.fp.zone_name(zone.zone_id)} for zone in self.fp.zones],
+            "software_zones": [zone.as_dict() for zone in self.fp.software_zones],
             "pending": self.fp.zones_pending,
             "error": self.fp.zones_error,
             "max_zones": self.fp.max_zones,
@@ -151,7 +124,8 @@ class TargetsSensor(FP400Entity, SensorEntity):
 
     @property
     def native_value(self) -> int:
-        return len(self.fp.targets)
+        # targets the device has classified as a fan, pet or other non-person are listed but not counted
+        return sum(1 for target in self.fp.targets if target.is_person)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -187,51 +161,87 @@ class TargetAxisSensor(FP400Entity, SensorEntity):
         return getattr(self.fp.targets[self._index], self._axis)
 
 
-class LastMotionSensor(FP400Entity, SensorEntity):
-    """Last MotionDetected event (enter/left/access/away/...)."""
+def _restored_motion(last: State | None) -> tuple[str, int | None, datetime | None] | None:
+    """The event, zone and time a last-motion sensor showed before a restart, if it showed an event."""
+    if last is None or last.state not in MOTION_OPTIONS:
+        return None
+    zone, at = last.attributes.get("zone"), last.attributes.get("at")
+    return (
+        last.state,
+        zone if isinstance(zone, int) else None,
+        dt_util.parse_datetime(at) if isinstance(at, str) else None,
+    )
+
+
+class LastMotionSensor(FP400Entity, RestoreSensor):
+    """Last MotionDetected event (enter/left/access/away/...).
+
+    The event from before a restart is shown until the device reports a new one: the stream has no
+    replay, and a quiet room would otherwise stay unknown for hours.
+    """
 
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = MOTION_OPTIONS
     _attr_icon = "mdi:motion-sensor"
+    _restored: tuple[str, int | None, datetime | None] | None = None
 
     def __init__(self, fp: FP400Node) -> None:
         super().__init__(fp, "last_motion")
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._restored = _restored_motion(await self.async_get_last_state())
+
+    def _motion(self) -> tuple[str | None, int | None, datetime | None]:
+        if self.fp.last_motion is None and self._restored is not None:
+            return self._restored
+        return self.fp.last_motion, self.fp.last_motion_zone, self.fp.last_motion_at
+
     @property
     def native_value(self) -> str | None:
-        return self.fp.last_motion
+        return self._motion()[0]
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        zone = self.fp.last_motion_zone
+        _, zone, at = self._motion()
         return {
             "zone": zone,
             "zone_name": None if zone is None else self.fp.zone_name(zone),
-            "at": self.fp.last_motion_at,
+            "at": at,
         }
 
 
-class ZoneMotionSensor(FP400Entity, SensorEntity):
-    """Last MotionDetected event of one zone (its child endpoint reports enter/left/... too)."""
+class ZoneMotionSensor(FP400ZoneEntity, RestoreSensor):
+    """Last MotionDetected event of one zone (its child endpoint reports enter/left/... too).
+
+    Like the device's sensor, it keeps the event from before a restart until the zone reports a new one.
+    """
 
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = MOTION_OPTIONS
     _attr_icon = "mdi:motion-sensor"
+    _restored: tuple[str, datetime | None] | None = None
 
     def __init__(self, fp: FP400Node, zone_id: int) -> None:
-        super().__init__(fp, f"zone_{zone_id}_last_motion")
+        super().__init__(fp, zone_id, "last_motion")
         self._attr_translation_key = "zone_motion"
-        self._attr_translation_placeholders = {"id": str(zone_id)}
-        self.zone_id = zone_id
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (restored := _restored_motion(await self.async_get_last_state())) is not None:
+            self._restored = (restored[0], restored[2])
+
+    def _motion(self) -> tuple[str, datetime | None] | None:
+        return self.fp.zone_motion.get(self.zone_id, self._restored)
 
     @property
     def native_value(self) -> str | None:
-        motion = self.fp.zone_motion.get(self.zone_id)
+        motion = self._motion()
         return None if motion is None else motion[0]
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        motion = self.fp.zone_motion.get(self.zone_id)
+        motion = self._motion()
         return {
             "zone": self.zone_id,
             "zone_name": self.fp.zone_name(self.zone_id),

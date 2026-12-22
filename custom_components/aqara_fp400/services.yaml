@@ -14,7 +14,7 @@ set_zones:
           cells: "3-4,6-10"
         - id: 2
           cells: [[2, 8], [2, 9], [3, 8], [3, 9]]
-          enabled: true
+          proximity_detection: true
       selector:
         object:
 clear_zones:
@@ -128,3 +128,17 @@ set_zone_name:
       example: Bed
       selector:
         text:
+set_software_zones:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: aqara_fp400
+            - integration: matter
+    zones:
+      required: true
+      example: '[{"id": 1, "name": "Desk", "x0": -60, "y0": 100, "x1": 60, "y1": 220, "off_delay": 120, "targets": "people"}]'
+      selector:
+        object:
