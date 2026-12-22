@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 .venv/
+
+# Local room traces (including anonymised exports)
+walk-map-private/
+*.walk-map.private.json

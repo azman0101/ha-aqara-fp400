@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Walk &amp; Map · FP400</title>
+<style>
+  body { max-width:32rem; margin:auto; padding:1rem; font:1rem system-ui; color:#17324b }
+  svg { width:100%; max-height:60vh; display:block; margin:1rem auto }
+  input[type=range] { width:100% }
+  button { padding:.65rem 1rem }
+</style>
+<h1>Walk &amp; Map</h1>
+<p>Choose a private walk. The file stays in this browser. Green shows the path, orange marks restarts, red marks rejected points.</p>
+<input type="file" accept=".json" aria-label="Walk file">
+<svg viewBox="0 0 16 20" fill="none" stroke-linecap="round">
+  <defs><pattern id="grid" width="1" height="1" patternUnits="userSpaceOnUse">
+    <rect width="1" height="1" fill="#eff5fa" stroke="#bccfdb" stroke-width=".04"/>
+  </pattern></defs>
+  <rect width="16" height="20" fill="url(#grid)"/>
+  <path id="line" stroke="#168851" stroke-width=".09"/>
+  <path id="points" stroke="#11aa66" stroke-width=".18"/>
+  <path id="rejected" stroke="#dc3434" stroke-width=".26"/>
+  <path id="breaks" stroke="#f59314" stroke-width=".30"/>
+</svg>
+<input type="range" min="0" max="0" value="0" aria-label="Time in milliseconds">
+<button disabled>Play</button> <output></output>
+<script type="module">
+import { parseWalk, walkPaths } from "/card.js";
+const file = document.querySelector("input");
+const bar = document.querySelector("input[type=range]");
+const play = document.querySelector("button");
+const info = document.querySelector("output");
+let data, start, frame;
+function pause() {
+  cancelAnimationFrame(frame);
+  frame = null;
+  play.textContent = "Play";
+}
+function draw() {
+  const ms = bar.valueAsNumber;
+  const paths = walkPaths(data, ms);
+  for (const [name, path] of Object.entries(paths)) document.getElementById(name).setAttribute("d", path);
+  const s = data.samples.findLast(x => x.ms <= ms);
+  info.textContent = [data.mount, (ms / 1000).toFixed(1) + " s", "Lap " + (s?.lap ?? 1), s?.reason].join(" · ");
+}
+file.onchange = async () => {
+  pause();
+  play.disabled = true;
+  data = null;
+  document.querySelectorAll("path").forEach(p => p.removeAttribute("d"));
+  const f = file.files[0];
+  if (!f) return;
+  try {
+    if (f.size > 2000000) throw new Error();
+    const next = parseWalk(await f.text());
+    if (file.files[0] !== f) return;
+    data = next;
+    const rows = data.mount === "ceiling" ? 16 : 20;
+    document.querySelector("svg").setAttribute("viewBox", "0 0 16 " + rows);
+    document.querySelector("svg > rect").setAttribute("height", rows);
+    bar.max = data.samples.at(-1).ms;
+    bar.value = bar.max;
+    draw();
+    play.disabled = false;
+  } catch {
+    info.textContent = "Invalid Walk & Map file";
+  }
+};
+bar.oninput = () => { pause(); if (data) draw(); };
+function tick(now) {
+  bar.value = Math.max(0, now - start);
+  draw();
+  if (bar.valueAsNumber >= Number(bar.max)) pause();
+  else frame = requestAnimationFrame(tick);
+}
+play.onclick = () => {
+  if (frame) return pause();
+  if (bar.value === bar.max) bar.value = 0;
+  start = performance.now() - bar.valueAsNumber;
+  play.textContent = "Pause";
+  frame = requestAnimationFrame(tick);
+};
+</script>
+</html>
