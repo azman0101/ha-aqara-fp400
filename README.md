@@ -245,6 +245,55 @@ Other messages in the same log:
   (often the hub itself), not to the FP400.
 - `DCL revocation lookup failed`: harmless, unrelated to commissioning.
 
+## Walk & Map · recording preview
+
+The **Monitoring** layer has a read-only perimeter recorder. This first step captures a walk for inspection.
+It does not estimate walls, change the monitoring mask or start background learning. See the
+[implementation plan](docs/FP400_WALK_AND_MAP_IMPLEMENTATION_PLAN.md) for subsequent phases.
+
+1. Check the physical mount, height and coordinate direction. Enable live tracking separately and finish any edits.
+   Use the default installation entity names and a targets sensor from the same device as the zones sensor.
+   If a monitoring mask is already active, the sensor may be unable to follow you outside it.
+2. Select **Monitoring → Record perimeter**. Walk alone along the walls and return to your starting point.
+   Keep the view open. Three consecutive observations of one person start a segment. A gap over 1.5 seconds,
+   loss of tracking or a jump over 2 m/s breaks the line. Green shows the measured path, orange marks
+   new segments and red marks rejected in-grid positions. Corner and ceiling coordinates still need field validation.
+3. Confirm the target to resume after ambiguity, an ID change, a hidden tab or a disconnect.
+   Finish the lap, then optionally add another. A changed mounting setup requires a new recording.
+4. Pause or finish and choose **Export private JSON**. Check your downloads before leaving.
+   The recorder keeps up to 7,200 observations in memory. Navigation or unloading the card can discard them.
+   A browser or mobile webview may suppress the exit warning or block blob downloads.
+
+### Private replay without Home Assistant
+
+With Node.js 22, run the following from the repository root on the computer where you will view the recording.
+
+```sh
+node tools/walk-replay.mjs
+```
+
+Open the printed loopback URL, choose a file and press Play or scrub the timeline. Stop the local viewer with
+Ctrl+C. It serves only the page and the card script. Your browser reads the file locally.
+Schema version 1 includes the grid dimensions, mount, relative milliseconds, lap, segment, temporary target
+number, centimetre coordinates, row, column and rejection reason where applicable. A missing reason indicates
+an accepted position. The trace can reveal a floor plan. Keep it private, outside Git, including issue attachments.
+Only use synthetic data for public reports and fixtures.
+
+### Testing Walk & Map
+
+Run `node --test tests/walk-map.test.mjs` with Node.js 22. No npm dependencies are needed.
+For touch and download checks, install Playwright in an isolated Python environment and run:
+
+```sh
+python -m pip install playwright==1.56.0
+python -m playwright install chromium
+python tests/walk-browser.py
+```
+
+The browser smoke test uses synthetic Home Assistant state at 390 and 1100 pixels. It requires no credentials.
+To roll back, export any needed trace and restore the previous card module, then reload the frontend.
+No radar settings or database migrations are involved.
+
 ## Development
 
 Tests run inside a Home Assistant core checkout so they can reuse the Matter test fixtures:

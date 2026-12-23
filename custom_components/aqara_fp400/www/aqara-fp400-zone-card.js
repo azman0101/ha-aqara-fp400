@@ -52,7 +52,42 @@ const REGION_META = {
 // Card texts per language. The card follows the user's Home Assistant language and falls back to English for a
 // missing language or key. {name} is filled in by _t().
 const STRINGS = {
+  fr: {
+    "region.monitoring": "Surveillance",
+    "people.one": "1 personne", "people.other": "{n} personnes", "others": " + {n} autres",
+    "live": " · en direct", "live_off": " · suivi désactivé", "sync.synced": "Synchronisé",
+    "walk.wall": "Mur", "walk.left_corner": "Angle gauche", "walk.right_corner": "Angle droit", "walk.ceiling": "Plafond",
+    "walk.start": "Enregistrer les contours", "walk.pause": "Pause", "walk.resume": "Confirmer la cible et reprendre",
+    "walk.finish": "Terminer le tour", "walk.lap": "Ajouter un tour", "walk.discard": "Supprimer le dernier tour",
+    "walk.export": "Exporter le JSON privé", "walk.restart": "Recommencer", "walk.cancel": "Fermer",
+    "walk.confirm": "Abandonner ces observations ?", "walk.recording": "Enregistrement en cours",
+    "walk.guide": "Marchez seul le long des murs et revenez au départ. Gardez cette vue ouverte. Parcours privé en mémoire. Orange pour les reprises, rouge pour les rejets. Aucun réglage du radar ne sera modifié.",
+    "walk.restricted": "Vérifiez la zone surveillée. Certaines surfaces peuvent être invisibles.",
+    "walk.stats": "Tour {lap} · {seconds} s · {n} positions · {rejected} rejets · Segments {segments} · Cible {id} · {rate} Hz",
+    "walk.live": "Activez le suivi en direct.", "walk.learn": "Attendez la fin de l’apprentissage du fond.",
+    "walk.edit": "Terminez vos modifications.", "walk.config": "Vérifiez l’appareil, le montage, la hauteur et les coordonnées.",
+    "walk.paused": "En pause", "walk.finished": "Tour terminé", "walk.waiting": "En attente de trois observations stables",
+    "walk.ambiguous": "Plusieurs cibles. Reprenez seul.", "walk.changed": "Cible différente. Confirmez avant de poursuivre.",
+    "walk.offline": "Vue interrompue ou radar indisponible. Vérifiez la connexion.", "walk.setup": "Montage modifié. Recommencez.",
+    "walk.missing": "Suivi perdu", "walk.invalid": "Observation invalide", "walk.jump": "Saut de position",
+    "walk.late": "Horodatage invalide", "walk.outside": "Hors grille", "walk.limit": "Session pleine. Exportez votre parcours.",
+  },
   en: {
+    "walk.wall": "Wall", "walk.left_corner": "Left corner", "walk.right_corner": "Right corner", "walk.ceiling": "Ceiling",
+    "walk.start": "Record perimeter", "walk.pause": "Pause", "walk.resume": "Confirm target and resume",
+    "walk.finish": "Finish lap", "walk.lap": "Add lap", "walk.discard": "Delete last lap",
+    "walk.export": "Export private JSON", "walk.restart": "Restart", "walk.cancel": "Close",
+    "walk.confirm": "Discard these observations?", "walk.recording": "Recording",
+    "walk.guide": "Walk alone along the walls and return to the start. Keep this view open. Traces are private and held in memory. Orange marks new segments, red marks rejected points. No radar changes.",
+    "walk.restricted": "Check the monitoring mask. Some areas may be invisible.",
+    "walk.stats": "Lap {lap} · {seconds}s · {n} accepted · {rejected} rejected · Segments {segments} · Target {id} · {rate} Hz",
+    "walk.live": "Enable live tracking first.", "walk.learn": "Wait for background learning to finish.",
+    "walk.edit": "Finish editing first.", "walk.config": "Check device, mounting, height and coordinate settings.",
+    "walk.paused": "Paused", "walk.finished": "Lap complete", "walk.waiting": "Waiting for three stable observations",
+    "walk.ambiguous": "Multiple targets. Resume alone.", "walk.changed": "Target changed. Confirm before continuing.",
+    "walk.offline": "View interrupted or sensor offline. Check connection.", "walk.setup": "Setup changed. Start over.",
+    "walk.missing": "Tracking lost", "walk.invalid": "Invalid observation", "walk.jump": "Position jump",
+    "walk.late": "Invalid timestamp", "walk.outside": "Outside grid", "walk.limit": "Session full. Export your trace.",
     "target.person": "Person", "target.not_person": "Not a person", "target.fan": "Fan", "target.pet": "Pet",
     "target.curtain": "Curtain", "target.green_plants": "Plant", "target.sweeper": "Robot vacuum",
     "target.air_purifier": "Air purifier", "target.child": "Child", "target.unknown": "Unknown target",
@@ -199,7 +234,320 @@ const STRINGS = {
 };
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-class AqaraFp400ZoneCard extends HTMLElement {
+// Walk & Map phase 1. Capture uses the native sensor frame, never the cropped SVG.
+const WALK_MOUNTS = ["wall", "left_corner", "right_corner", "ceiling"];
+const WALK_LIMIT = 7200;
+const WALK_GAP_MS = 1500;
+const WALK_REASONS = ["waiting", "missing", "ambiguous", "changed", "invalid", "outside", "late", "jump"];
+
+export function walkPoint(x, y, mount) {
+  const col = AHEAD_COL - x / CELL_CM;
+  const row = y / CELL_CM + (mount === "ceiling" ? 8 : 0);
+  return col >= 0 && col < 16 && row >= 0 && row < (mount === "ceiling" ? 16 : 20)
+    ? [col, row] : null;
+}
+
+function validCoordinates(t) {
+  return [t.x, t.y, t.row, t.col].every(Number.isFinite)
+    && Number.isInteger(t.row) && Number.isInteger(t.col)
+    && t.row >= 0 && t.row < 20 && t.col >= 0 && t.col < 16;
+}
+
+export class WalkRecorder {
+  constructor(mount) {
+    if (!WALK_MOUNTS.includes(mount)) throw new Error("Unsupported mount");
+    this.mount = mount;
+    this.samples = [];
+    this.ids = new Map();
+    this.lap = 1;
+    this.segment = 0;
+    this.status = "recording";
+    this.target = null;
+    this.skip = Symbol();
+    this.dirty = false;
+    this._break();
+  }
+
+  _break() {
+    this.candidate = null;
+    this.streak = 0;
+    this.previous = null;
+  }
+
+  pause(reason = "paused") {
+    if (this.status !== "recording") return;
+    this.status = reason;
+    this._break();
+  }
+
+  resume(currentUpdate, newLap = false) {
+    if (this.status === "recording" || this.status === "limit" || this.status === "setup") return;
+    if (newLap) this.lap++;
+    this._break();
+    this.target = null; // explicit confirmation of a new segment
+    this.status = "recording";
+    this.skip = currentUpdate;
+    this.resumeTime = Date.parse(currentUpdate);
+  }
+
+  discardLap() {
+    if (this.lap <= 1 || this.status === "recording") return;
+    this.samples = this.samples.filter(s => s.lap < this.lap);
+    this.lap--;
+    this.segment = this.samples.at(-1)?.segment ?? 0;
+    this.dirty = true;
+    if (this.status !== "setup") this.status = "finished";
+  }
+
+  observe(updated, targets) {
+    if (this.status !== "recording" || updated === this.skip) return;
+    const time = typeof updated === "string" ? Date.parse(updated) : NaN;
+    this.skip = updated;
+    if (time === this.lastTime || time <= this.resumeTime) return;
+    const late = !Number.isFinite(time) || time < this.lastTime;
+    if (!late) {
+      this.start ??= time;
+      if (time - this.lastTime > WALK_GAP_MS) this._break();
+      this.lastTime = time;
+    }
+    const people = Array.isArray(targets) ? targets.filter(t => t &&
+      ["person", "child"].includes(t.type)) : [];
+    const t = people.length === 1 ? people[0] : null;
+    const s = { ms: (this.lastTime ?? 0) - (this.start ?? 0), lap: this.lap, segment: this.segment };
+    if (t && Number.isSafeInteger(t.id) && validCoordinates(t)) {
+      if (!this.ids.has(t.id)) this.ids.set(t.id, this.ids.size + 1);
+      Object.assign(s, { target: this.ids.get(t.id), x: t.x, y: t.y, row: t.row, col: t.col });
+    }
+    if (late) s.reason = "late";
+    else if (!people.length) s.reason = "missing";
+    else if (people.length > 1) s.reason = "ambiguous";
+    else if (!s.target) s.reason = "invalid";
+    else if (this.target !== null && this.target !== s.target) s.reason = "changed";
+    else if (!walkPoint(s.x, s.y, this.mount)) s.reason = "outside";
+    else {
+      if (this.candidate !== s.target) {
+        this.streak = 0;
+        this.candidate = s.target;
+      }
+      const p = this.previous;
+      if (++this.streak < 3) s.reason = "waiting";
+      else if (p && Math.hypot(s.x - p.x, s.y - p.y) > 0.2 * (s.ms - p.ms)) s.reason = "jump";
+      else {
+        this.target = s.target;
+        if (!p) this.segment++;
+        s.segment = this.segment;
+        this.previous = s;
+      }
+    }
+    if (s.reason && s.reason !== "waiting") this._break();
+    this.samples.push(s);
+    this.dirty = true;
+    if (this.samples.length >= WALK_LIMIT) this.pause("limit");
+    else if (["changed", "ambiguous"].includes(s.reason)) this.pause(s.reason);
+  }
+
+  snapshot() {
+    return { schema_version: 1, rows: 20, cols: 16, cell_cm: 50, mount: this.mount, samples: this.samples };
+  }
+}
+
+// Validate both file shape and segment continuity before replaying private data.
+export function parseWalk(text) {
+  const invalid = () => { throw new Error("Invalid Walk & Map file"); };
+  if (typeof text !== "string" || text.length > 2000000) invalid();
+  const data = JSON.parse(text);
+  if (data?.schema_version !== 1 || data.rows !== 20 || data.cols !== 16 || data.cell_cm !== 50
+    || !WALK_MOUNTS.includes(data.mount) || !Array.isArray(data.samples)
+    || !data.samples.length || data.samples.length > WALK_LIMIT) invalid();
+  let prev, segment = 0;
+  for (const s of data.samples) {
+    if (!s || ![s.ms, s.lap, s.segment].every(Number.isSafeInteger)
+      || (!prev && s.ms !== 0) || s.ms < (prev?.ms ?? 0) || s.lap < (prev?.lap ?? 1) || s.segment < segment
+      || s.segment > segment + 1 || (s.reason !== undefined && !WALK_REASONS.includes(s.reason))) invalid();
+    if (s.target === undefined && ["waiting", "jump", "outside", "changed"].includes(s.reason)) invalid();
+    if (s.target !== undefined && (!validCoordinates(s) || !Number.isSafeInteger(s.target) || s.target < 1)) invalid();
+    if (!s.reason) {
+      if (!s.target || !walkPoint(s.x, s.y, data.mount)) invalid();
+      if (s.segment === segment && (!prev || prev.reason || prev.target !== s.target ||
+        prev.lap !== s.lap || s.ms - prev.ms > WALK_GAP_MS || s.ms <= prev.ms)) invalid();
+      segment = s.segment;
+    } else if (s.segment !== segment) invalid();
+    prev = s;
+  }
+  return data;
+}
+
+export function walkPaths(data, until = Infinity, flip = false) {
+  const paths = { line: "", points: "", rejected: "", breaks: "" };
+  let segment = 0;
+  for (const s of data.samples) {
+    if (s.ms > until) break;
+    if (!s.target) continue;
+    const xy = walkPoint(s.x, s.y, data.mount);
+    if (!xy) continue;
+    const [x, y] = xy;
+    const at = x + " " + (flip ? (data.mount === "ceiling" ? 16 : 20) - y : y);
+    if (s.reason) {
+      if (s.reason !== "waiting") paths.rejected += "M" + at + "h0.01";
+      continue;
+    }
+    if (segment && segment !== s.segment) paths.breaks += "M" + at + "h0.01";
+    paths.line += (segment === s.segment ? "L" : "M") + at;
+    paths.points += "M" + at + "h0.01";
+    segment = s.segment;
+  }
+  return paths;
+}
+
+class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
+  _walkSetup() {
+    const base = this._config.entity.split(".")[1].replace(/_zones$/, "");
+    const read = (domain, name) => this._hass.states[domain + "." + base + "_" + name]?.state;
+    const mode = read("select", "install_mode");
+    const mount = mode === "top_mount" ? "ceiling" :
+      mode === "side_mount" ? read("select", "side_install_position") || read("select", "side_install") : null;
+    const height = Number(read("number", "install_height"));
+    const reverse = read("select", "coordinate_reverse");
+    const device = this._deviceId();
+    if (!device || device !== this._hass.entities?.[this._targetsEntity()]?.device_id ||
+      !WALK_MOUNTS.includes(mount) || mount !== this._mount() || !(height > 0) ||
+      !["auto", "enabled", "disabled"].includes(reverse) || COLS !== 16 || ROWS !== 20) return null;
+    return { mount, height, reverse, device, entity: this._targetsEntity() };
+  }
+
+  _walkBlocked() {
+    const zones = this._hass.states[this._config.entity];
+    const tracking = this._hass.states[this._targetsEntity()];
+    if (this._hass.connected === false || document.hidden || !zones || !tracking ||
+      [zones.state, tracking.state].some(v => ["unknown", "unavailable"].includes(v))) return "offline";
+    if (!this._live) return "live";
+    if (this._learning(zones).active) return "learn";
+    if (this._saving || this._edit || this._regionEdit || this._softEdit || this._forget != null) return "edit";
+    return this._walkSetup() ? "" : "config";
+  }
+
+  _beginWalk() {
+    if (this._walk || this._walkBlocked()) return;
+    this._walkOrigin = this._walkSetup();
+    this._walk = new WalkRecorder(this._walkOrigin.mount);
+    this._walk.skip = this._hass.states[this._targetsEntity()].attributes.updated;
+    this._walk.resumeTime = Date.parse(this._walk.skip);
+    this._walkEvents = new AbortController();
+    const options = { signal: this._walkEvents.signal };
+    const pause = () => { this._walk.pause("offline"); this._render(); };
+    document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); }, options);
+    window.addEventListener("offline", pause, options);
+    window.addEventListener("beforeunload", e => {
+      if (this._walk.dirty) { e.preventDefault(); e.returnValue = true; }
+    }, options);
+  }
+
+  _endWalk() {
+    this._walkEvents?.abort();
+    this._drawnWalk = this._walkEvents = this._walk = this._walkOrigin = null;
+    this._controlsKey = null;
+    this._walkKey = null;
+  }
+
+  connectedCallback() {
+    if (this._hass) this._render();
+  }
+
+  disconnectedCallback() {
+    this._endWalk();
+    clearTimeout(this._learnTick);
+  }
+
+  _exportWalk() {
+    const text = JSON.stringify(this._walk.snapshot());
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    link.download = "fp400.walk-map.private.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    this._walk.dirty = false;
+  }
+
+  _renderWalk(targetsState) {
+    const root = this.shadowRoot;
+    const w = this._walk;
+    const box = root.querySelector(".walk");
+    root.querySelector("ha-card").classList.toggle("walking", !!w);
+    box.hidden = this._mode !== "monitoring";
+    if (box.hidden) return;
+    const t = (id, args) => this._t("walk." + id, args);
+    const blocked = this._walkBlocked();
+    const attrs = targetsState?.attributes || {};
+    const setup = this._walkSetup();
+    const restricted = this._entityRegions().monitoring.size !== 320;
+    if (w) {
+      if (blocked) w.pause(blocked);
+      if (blocked === "config" || (setup && JSON.stringify(setup) !== JSON.stringify(this._walkOrigin))) w.status = "setup";
+      w.observe(attrs.updated, attrs.targets);
+      const samples = w.samples;
+      if (this._drawnWalk !== w || this._walkCount !== samples.length || this._drawnLayer !== this._walkLayer) {
+        this._drawnWalk = w;
+        this._walkCount = samples.length;
+        this._drawnLayer = this._walkLayer;
+        const last = samples.at(-1);
+        const accepted = samples.filter(s => !s.reason);
+        const elapsed = (last?.ms ?? 0) / 1000;
+        const paths = walkPaths(w.snapshot(), Infinity, !this._top);
+        for (const [name, path] of Object.entries(paths)) this._walkLayer.querySelector("." + name).setAttribute("d", path);
+        box.querySelector(".stats").textContent = t("stats", {
+          lap: w.lap, seconds: Math.floor(elapsed), n: accepted.length,
+          rejected: samples.filter(s => s.reason && s.reason !== "waiting").length,
+          segments: w.segment, id: w.target ?? "–",
+          rate: elapsed ? ((samples.length - 1) / elapsed).toFixed(1) : "–",
+        });
+      }
+      const status = w.status === "recording" ? samples.at(-1)?.reason || (samples.length ? "recording" : "waiting") : w.status;
+      box.querySelector(".progress").textContent = t(status);
+    } else {
+      this._walkLayer.querySelectorAll("path").forEach(p => p.removeAttribute("d"));
+      box.querySelector(".stats").textContent = "";
+      box.querySelector(".progress").textContent = blocked ? t(blocked) : "";
+    }
+    const key = JSON.stringify([this._lang(), w?.status, w?.lap, !!w?.samples.length, blocked, restricted, setup]);
+    if (key === this._walkKey) return;
+    this._walkKey = key;
+    box.querySelector(".guide").textContent = t("guide") +
+      (setup ? " · " + t(setup.mount) + " · " + this._fmtDist(setup.height / 10).replaceAll(" ", " ") : "") +
+      (restricted ? " " + t("restricted") : "");
+    const controls = box.querySelector(".buttons");
+    controls.replaceChildren();
+    const add = (name, action, disabled = false) => {
+      const button = document.createElement("button");
+      button.textContent = t(name);
+      button.dataset.action = name;
+      button.disabled = disabled;
+      button.onclick = () => { action(); this._render(); };
+      controls.appendChild(button);
+    };
+    if (!w) {
+      add("start", () => this._beginWalk(), !!blocked);
+      return;
+    }
+    const current = () => this._hass.states[this._targetsEntity()]?.attributes?.updated;
+    if (w.status === "recording") add("pause", () => w.pause());
+    else if (!["setup", "limit"].includes(w.status)) {
+      if (w.status === "finished") add("lap", () => w.resume(current(), true), !!blocked);
+      else add("resume", () => w.resume(current()), !!blocked);
+    }
+    if (!["setup", "limit", "finished"].includes(w.status)) {
+      add("finish", () => { w.status = "finished"; }, !w.samples.length);
+    }
+    if (w.status !== "recording") {
+      if (w.lap > 1) add("discard", () => { if (confirm(t("confirm"))) w.discardLap(); });
+      add("export", () => this._exportWalk(), !w.samples.length);
+      add("restart", () => {
+        if (!w.dirty || confirm(t("confirm"))) { this._endWalk(); this._beginWalk(); }
+      }, !!blocked);
+    }
+    add("cancel", () => { if (!w.dirty || confirm(t("confirm"))) this._endWalk(); });
+  }
+
+
   static getStubConfig(hass) {
     const entity = Object.keys(hass.states).find((id) => id.startsWith("sensor.") && id.endsWith("_zones"));
     return { entity: entity || "sensor.aqara_spatial_multi_sensor_fp400_zones" };
@@ -207,6 +555,7 @@ class AqaraFp400ZoneCard extends HTMLElement {
 
   setConfig(config) {
     if (!config.entity) throw new Error("entity (the Zones sensor) is required");
+    this._endWalk();
     this._config = config;
     this._top = config.sensor_at !== "bottom"; // sensor drawn at the top, room extends downward (as in the Aqara app)
     if (config.mount && !["wall", "left_corner", "right_corner", "ceiling"].includes(config.mount)) throw new Error("mount must be wall, left_corner, right_corner or ceiling");
@@ -222,6 +571,7 @@ class AqaraFp400ZoneCard extends HTMLElement {
     this._paintValue = null;
     this._box = null; // visible part of the grid, see _applyCrop
     if (!this.shadowRoot) this._build();
+    else this._render();
   }
 
   set hass(hass) {
@@ -253,7 +603,7 @@ class AqaraFp400ZoneCard extends HTMLElement {
 
   // the device's activity value (active, still) in the user's language; other values as they are
   _activity(value) {
-    return STRINGS[this._lang()][`activity.${value}`] ?? value;
+    return STRINGS[this._lang()][`activity.${value}`] ?? STRINGS.en[`activity.${value}`] ?? value;
   }
 
   // ---------------------------------------------------------------- build
@@ -353,6 +703,17 @@ class AqaraFp400ZoneCard extends HTMLElement {
         .footer .actions { display: flex; gap: 8px; flex: none; }
         .error { color: var(--error-color); font-size: 0.85em; margin-top: 8px; }
         .error:empty { display: none; }
+        .walking :is(.layers,.tools,.panel,.footer) { display:none; }
+        .walking .grid { pointer-events:none; touch-action:auto; }
+        .walk { margin-block:10px; font-size:.92em; line-height:1.45; }
+        .walking .cell.region-fill { fill-opacity: 0.06; }
+        .walking .cell.region-tint { fill-opacity: 0.03; }
+        .walk .guide { color:var(--secondary-text-color); font-size:.94em; }
+        .walk .stats:not(:empty) { font-variant-numeric:tabular-nums; background:var(--secondary-background-color); padding:8px 12px; margin:8px 0; border-radius:8px; }
+        .walk button[data-action="cancel"] { background:var(--secondary-background-color); color:var(--primary-text-color); }
+        .walk .buttons { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+        .walk .buttons button { min-height:44px; white-space:normal; }
+        .walk .progress { font-weight:600; }
       </style>
       <ha-card>
         <div class="header">
@@ -364,6 +725,10 @@ class AqaraFp400ZoneCard extends HTMLElement {
         </div>
         <div class="layers"></div>
         <div class="grid"><svg></svg></div>
+        <section class="walk" hidden>
+          <div class="guide"></div><div class="stats"></div>
+          <div class="progress" role="status"></div><div class="buttons"></div>
+        </section>
         <div class="tools"></div>
         <div class="panel"></div>
         <div class="footer"><span class="hint"></span><span class="actions"></span></div>
@@ -565,6 +930,11 @@ class AqaraFp400ZoneCard extends HTMLElement {
     this._sensorMode = null;
     this._placeSensor(this._mount());
 
+    this._walkLayer = this._el("g", { "pointer-events": "none", fill: "none", "stroke-linecap": "round" });
+    for (const [name, stroke, width] of [["line", "#168851", 0.09], ["points", "#11aa66", 0.18], ["rejected", "#dc3434", 0.26], ["breaks", "#f59314", 0.3]]) {
+      this._walkLayer.appendChild(this._el("path", { stroke, "stroke-width": width }, name));
+    }
+    this._svg.appendChild(this._walkLayer);
     this._targetLayer = this._el("g");
     this._svg.appendChild(this._targetLayer);
   }
@@ -810,6 +1180,7 @@ class AqaraFp400ZoneCard extends HTMLElement {
       this._targetLayer.appendChild(dot);
     }
 
+    this._renderWalk(targetsState);
     // Rebuild the controls only when their inputs change: hass updates arrive several times a
     // second while live tracking is on, and replacing a button between mousedown and mouseup
     // swallows the click.
@@ -1129,6 +1500,7 @@ class AqaraFp400ZoneCard extends HTMLElement {
   // ---------------------------------------------------------------- editing
 
   _onPointer(ev, down) {
+    if (this._walk) return;
     if (down) {
       this._pointerDown = true;
       ev.target.setPointerCapture?.(ev.pointerId);
@@ -1514,11 +1886,13 @@ class AqaraFp400ZoneCard extends HTMLElement {
   }
 }
 
-customElements.define("aqara-fp400-zone-card", AqaraFp400ZoneCard);
-window.customCards = window.customCards || [];
-window.customCards.push({
-  type: "aqara-fp400-zone-card",
-  name: "Aqara FP400 zone card",
-  description: "Paint detection zones and regions and watch tracked people on the FP400 grid.",
-  preview: false,
-});
+if (typeof window !== "undefined" && window.customElements && !customElements.get("aqara-fp400-zone-card")) {
+  customElements.define("aqara-fp400-zone-card", AqaraFp400ZoneCard);
+  window.customCards = window.customCards || [];
+  window.customCards.push({
+    type: "aqara-fp400-zone-card",
+    name: "Aqara FP400 zone card",
+    description: "Paint detection zones and regions and watch tracked people on the FP400 grid.",
+    preview: false,
+  });
+}
