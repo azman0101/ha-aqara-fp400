@@ -57,7 +57,6 @@ from .const import (
     MOTION_EVENTS,
     MOTION_PRESENCE,
     MOTION_UNRECOGNIZED,
-    NABU_CASA_VENDOR_ID,
     REGIONS,
     SENSOR_ENDPOINT,
     SOFTWARE_ZONE_TARGETS_ALL,
@@ -796,12 +795,7 @@ class FP400Node:
             return
         self.zones_read_failing = True
         vendor = self.fabric_vendor_id
-        if vendor == NABU_CASA_VENDOR_ID:
-            hint = (
-                " The fabric's vendor ID is 0x134B, the Matter Server add-on's default, from which the FP400"
-                " refuses its vendor clusters: see the README's Requirements."
-            )
-        elif vendor is not None:
+        if vendor is not None:
             hint = f" Fabric vendor ID 0x{vendor:04X}. Check that the Matter server is recent enough (README)."
         else:
             hint = ""

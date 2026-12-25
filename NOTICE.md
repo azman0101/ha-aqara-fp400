@@ -15,3 +15,5 @@ See LICENSE for the unchanged MIT license.
 Fork versions continue upstream's numbering and can share a number with a later
 upstream release that has different content. The HACS repository you install
 from decides which code you run; see docs/INSTALL.md.
+
+Radar card, region outlines and additional translations adapted from RAR/ha-aqara-fp400 at d7c7fa3 (1.8.1).

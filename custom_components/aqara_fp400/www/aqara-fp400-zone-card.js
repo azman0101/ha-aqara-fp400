@@ -1124,7 +1124,7 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
 
     // regions are drawn as a single outline around their area (the edited one is solid, above)
     this._regionLayer.innerHTML = "";
-    for (const key of REGION_KEYS) {
+    for (const key of [...REGION_KEYS].reverse()) {
       if (key === editingRegion || regions[key].size === 0) continue;
       const path = this._regionOutline(regions[key], REGION_META[key]);
       if (editingRegion) path.classList.add("dim");
@@ -1207,6 +1207,11 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   // an SVG path tracing the perimeter of a set of cells (boundary edges only)
   _regionOutline(cells, meta) {
     const has = (r, c) => r >= 0 && r < ROWS && c >= 0 && c < COLS && cells.has(r * COLS + c);
+    // an edge on the border of the grid is drawn half a stroke inside it, where the view does not cut it off
+    const inset = 0.08;
+    const viewRows = this._viewRows();
+    const X = (v) => Math.min(COLS - inset, Math.max(inset, v));
+    const Y = (v) => Math.min(viewRows - inset, Math.max(inset, v));
     const seg = [];
     for (const idx of cells) {
       const r = Math.floor(idx / COLS);
@@ -1214,10 +1219,10 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
       const yTop = this._rowY(r);
       const yBot = yTop + 1;
       const [yNear, yFar] = this._top ? [yTop, yBot] : [yBot, yTop]; // edges toward / away from the sensor
-      if (!has(r + 1, c)) seg.push(`M ${c} ${yFar} L ${c + 1} ${yFar}`);
-      if (!has(r - 1, c)) seg.push(`M ${c} ${yNear} L ${c + 1} ${yNear}`);
-      if (!has(r, c - 1)) seg.push(`M ${c} ${yTop} L ${c} ${yBot}`);
-      if (!has(r, c + 1)) seg.push(`M ${c + 1} ${yTop} L ${c + 1} ${yBot}`);
+      if (!has(r + 1, c)) seg.push(`M ${X(c)} ${Y(yFar)} L ${X(c + 1)} ${Y(yFar)}`);
+      if (!has(r - 1, c)) seg.push(`M ${X(c)} ${Y(yNear)} L ${X(c + 1)} ${Y(yNear)}`);
+      if (!has(r, c - 1)) seg.push(`M ${X(c)} ${Y(yTop)} L ${X(c)} ${Y(yBot)}`);
+      if (!has(r, c + 1)) seg.push(`M ${X(c + 1)} ${Y(yTop)} L ${X(c + 1)} ${Y(yBot)}`);
     }
     const attrs = { d: seg.join(" "), stroke: meta.color };
     if (meta.dash) attrs["stroke-dasharray"] = meta.dash;

@@ -48,7 +48,18 @@ def exercise(browser, url, width):
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.goto(url)
     page.wait_for_function("() => !!customElements.get('aqara-fp400-zone-card')")
+    radar = ROOT / "custom_components/aqara_fp400/www/aqara-fp400-radar-card.js"
+    page.add_script_tag(content=radar.read_text(), type="module")
+    page.wait_for_function("() => !!customElements.get('aqara-fp400-radar-card')")
     page.evaluate(MOCK)
+    page.evaluate("""() => {
+      const radar = document.createElement('aqara-fp400-radar-card');
+      radar.setConfig({entity:"sensor.test_zones"});
+      document.body.appendChild(radar);
+      radar.hass = document.querySelector("aqara-fp400-zone-card")._hass;
+      if (!radar.shadowRoot.querySelector("svg") || radar._config.turn_off_button) throw Error("radar");
+      radar.remove();
+    }""")
     page.locator(".layer").filter(has_text="Surveillance").tap()
 
     def tap(name):
