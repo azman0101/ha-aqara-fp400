@@ -1,13 +1,23 @@
 # Installing and switching providers
 
-## Switching HACS providers safely
+## Domain compatibility
 
-[RAR/ha-aqara-fp400](https://github.com/RAR/ha-aqara-fp400) and this fork both
-provide the same `aqara_fp400` domain. Their downloads go into the same
-`custom_components/aqara_fp400` directory, so installing or updating either one
-replaces the other's code. Home Assistant keeps running the code it loaded at
-startup: entities that still work after a HACS download do not tell you which
-code the next restart will load.
+This fork stays on `aqara_fp400`. Upgrades of this fork keep the integration entry.
+Back up the full configuration including registries and custom components first.
+
+[RAR/ha-aqara-fp400](https://github.com/RAR/ha-aqara-fp400) adopted
+`aqara_fp400_matter` in 1.4.0. Treat switching to or from that domain as a
+migration. The upstream legacy entry migration and Lovelace resource handling
+can affect this fork even with separate directories. Do not run both on one
+installation. Test on a restored copy and verify entity IDs, device links,
+zone names, automations, services, dashboard resources and rollback before
+switching. This fork has no automatic reverse migration.
+
+## Only for two builds using the same aqara_fp400 domain
+
+Older upstream releases and this fork share a directory. Installing either
+replaces the other's code. The running process keeps using previously loaded
+Python until restart.
 
 Keep only one HACS repository active for this domain. Before changing:
 
@@ -28,7 +38,7 @@ while switching:
   and are not affected.
 - The live tracking switch restores its last state after the restart.
 
-The integration registers the zone card itself, at
+The integration registers both bundled cards automatically in storage mode. The zone card is served at
 `/aqara_fp400/aqara-fp400-zone-card.js?v=<version>`. The version in that URL
 changes when the installed version changes, which makes browsers load the new
 card. If both repositories ever ship different code under the same version

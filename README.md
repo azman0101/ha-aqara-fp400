@@ -25,9 +25,8 @@ Running the FP400 on Zigbee instead? This integration does not apply; see
    every FP400 on the Matter integration by itself.
 3. Add the zone card to a dashboard (see below). The integration registers the card resource itself.
 
-Already using [RAR/ha-aqara-fp400](https://github.com/RAR/ha-aqara-fp400) through HACS? Both repositories install the
-same `aqara_fp400` domain into the same folder. Read [docs/INSTALL.md](docs/INSTALL.md) before switching, so you keep
-your entities, zone names and history.
+This fork uses `aqara_fp400`. Upstream 1.4.0 and later use `aqara_fp400_matter`.
+Read [docs/INSTALL.md](docs/INSTALL.md) before switching providers. Never enable both for one radar.
 
 ## Requirements
 
