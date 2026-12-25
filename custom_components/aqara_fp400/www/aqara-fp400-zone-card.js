@@ -399,6 +399,123 @@ export function walkPaths(data, until = Infinity, flip = false) {
   return paths;
 }
 
+// Python rounds halves to even. Never clamp an out-of-field observation into the grid.
+export function walkNativeCell(x, y, mount) {
+  if (!WALK_MOUNTS.includes(mount) || !walkPoint(x,y,mount)) return null;
+  const raw = (x + 25) / 50;
+  const lo = Math.floor(raw);
+  const nearest = raw - lo === 0.5 ? (lo % 2 ? lo + 1 : lo) : Math.round(raw);
+  return [Math.floor(y / 50) + (mount === "ceiling" ? 10 : 0), Math.min(15, 8 - nearest)];
+}
+
+// Pure preview geometry. Coordinates are in native grid units, one unit = 50 cm.
+const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+function edgeDistance(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const u = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1);
+  const t = Math.max(0, Math.min(1, u));
+  return distance(p, [a[0] + dx * t, a[1] + dy * t]);
+}
+
+// Iterative Douglas-Peucker. Split closed paths at the point farthest from the start.
+function simplify(points) {
+  const last = points.length - 1;
+  const keep = new Set([0, last]), stack = [[0, last]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    let max = 20 / CELL_CM, split;
+    for (let i = a + 1; i < b; i++) {
+      const d = edgeDistance(points[i], points[a], points[b]);
+      if (d > max) { max = d; split = i; }
+    }
+    if (split !== undefined) {
+      keep.add(split);
+      stack.push([a, split], [split, b]);
+    }
+  }
+  return points.filter((_, i) => keep.has(i)).slice(0, -1);
+}
+
+function crosses(a, b, c, d) {
+  const side = (p, q, r) => (q[0]-p[0])*(r[1]-p[1]) - (q[1]-p[1])*(r[0]-p[0]);
+  return (side(a,b,c)*side(a,b,d) < 0 && side(c,d,a)*side(c,d,b) < 0)
+    || Math.min(edgeDistance(a,c,d), edgeDistance(b,c,d), edgeDistance(c,a,b), edgeDistance(d,a,b)) < 1e-8;
+}
+
+export function walkCells(poly, margin) {
+  if (![0, 25, 50].includes(margin)) throw Error("Invalid margin");
+  const cells = new Set();
+  for (let i = 0; i < 320; i++) {
+    const x = i % 16 + 0.5, y = Math.floor(i / 16) + 0.5;
+    let inside = false;
+    for (let j = 0; j < poly.length; j++) {
+      const a = poly[j], b = poly[(j+1) % poly.length];
+      if (edgeDistance([x,y], a,b) <= margin / CELL_CM + 1e-8) { inside = true; break; }
+      if ((a[1] > y) !== (b[1] > y) && x < a[0] + (b[0]-a[0])*(y-a[1])/(b[1]-a[1])) inside = !inside;
+    }
+    if (inside) cells.add(i);
+  }
+  return cells;
+}
+
+function walkLap(samples, mount, margin) {
+  const points = [];
+  let prev;
+  for (const s of samples) {
+    if (s.reason === "waiting" && !prev) continue;
+    const point = walkPoint(s.x, s.y, mount);
+    if (s.reason || !point || !s.target) return {error:"gap"};
+    if (prev) {
+      const dt = s.ms - prev.ms;
+      const cm = distance(point, points.at(-1)) * CELL_CM;
+      if (s.segment !== prev.segment || s.target !== prev.target || dt <= 0 ||
+          dt > 1500 || cm > 100 || cm > dt * 0.2) return {error:"gap"};
+    }
+    points.push(point);
+    prev = s;
+  }
+  if (!prev || prev.ms - samples.find(s => !s.reason).ms < 10000) return {error:"short"};
+  if (distance(points[0], points.at(-1)) * CELL_CM > 75) return {error:"open"};
+  const median = (a,b,c) => [a,b,c].sort((x,y) => x-y)[1];
+  // Linear segments already interpolate between consecutive validated samples.
+  const filtered = points.map((p,i) => !i || i === points.length-1 ? p :
+    p.map((v,k) => median(points[i-1][k],v,points[i+1][k])));
+  const poly = simplify([...filtered, points[0]]);
+  const n = poly.length;
+  if (n < 3) return {error:"flat"};
+  let area = 0;
+  for (let i=0; i<n; i++) {
+    const a=poly[i], b=poly[(i+1)%n];
+    area += a[0]*b[1]-a[1]*b[0];
+    for (let j=i+2; j<n; j++) {
+      if (i===0 && j===n-1) continue;
+      if (crosses(a,b,poly[j],poly[(j+1)%n])) return {error:"cross"};
+    }
+  }
+  if (Math.abs(area) < 1e-8) return {error:"flat"};
+  const cells = walkCells(poly,margin);
+  return cells.size ? {poly,cells} : {error:"flat"};
+}
+
+export function walkPreview(data, margin = 25) {
+  if (!WALK_MOUNTS.includes(data.mount) || data.mount === "ceiling") throw Error("Unsupported mount");
+  const laps = new Map();
+  for (const s of data.samples) {
+    if (!laps.has(s.lap)) laps.set(s.lap, []);
+    laps.get(s.lap).push(s);
+  }
+  const results = [...laps].map(([lap, samples]) => ({lap, ...walkLap(samples,data.mount,margin)}));
+  const valid = results.filter(r => r.cells);
+  const cells = new Set(), disputed = new Set(), ties = new Set();
+  for (let i=0; i<320; i++) {
+    const count = valid.filter(r => r.cells.has(i)).length;
+    if (count && count < valid.length) disputed.add(i);
+    if (count && count*2 === valid.length) ties.add(i);
+    if (count*2 > valid.length) cells.add(i);
+  }
+  return {results, cells, disputed, ties, count:valid.length};
+}
+
 class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   _walkSetup() {
     const base = this._config.entity.split(".")[1].replace(/_zones$/, "");
@@ -443,6 +560,7 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   _endWalk() {
+    this._plan = null;
     this._walkEvents?.abort();
     this._drawnWalk = this._walkEvents = this._walk = this._walkOrigin = null;
     this._controlsKey = null;
@@ -466,6 +584,123 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
     this._walk.dirty = false;
+  }
+
+  _previewWalk(box, w) {
+    const fr = this._lang() === "fr";
+    const tr = (a,b) => fr ? a : b;
+    const line = text => {
+      const p = document.createElement("p");
+      p.textContent = text;
+      box.appendChild(p);
+      return p;
+    };
+    const plan = this._plan ??= { margin:25, changes:new Map() };
+    const {margin, changes} = plan;
+    const preview = walkPreview(w.snapshot(),margin);
+    const mismatches = w.samples.filter(s => {
+      if (s.reason) return false;
+      const cell = walkNativeCell(s.x,s.y,w.mount);
+      return !cell || s.row !== cell[0] || s.col !== cell[1];
+    }).length;
+    const errors = fr
+      ? {gap:"rupture de suivi", short:"moins de 10 s", open:"retour trop éloigné", flat:"surface insuffisante", cross:"croisement"}
+      : {gap:"tracking gap", short:"under 10 s", open:"open loop", flat:"insufficient area", cross:"crossing"};
+    line(tr("Aperçu local · repère à vérifier · aucune écriture","Local preview · verify axes · no device changes")).style.fontWeight = "bold";
+    if (mismatches) line(tr("Écarts de projection à examiner · ", "Check cell mismatches · ") + mismatches);
+    line(preview.results.map(r => "#" + r.lap + " " + (errors[r.error] || "OK")).join(" · "));
+    if (!preview.count) {
+      line(tr("Refaites un tour complet sans interruption.", "Record another continuous lap."));
+      return;
+    }
+    const bar = document.createElement("div");
+    bar.className = "buttons";
+    box.appendChild(bar);
+    for (const cm of [0,25,50]) {
+      const button = document.createElement("button");
+      button.textContent = (cm === margin ? "✓ " : "") + cm + " cm";
+      button.disabled = cm === margin;
+      button.dataset.margin = cm;
+      button.onclick = () => {
+        if (changes.size && !confirm(this._t("walk.confirm"))) return;
+        changes.clear();
+        plan.margin = cm;
+        box.replaceChildren();
+        this._previewWalk(box,w);
+      };
+      bar.appendChild(button);
+    }
+    line(tr("Bleu inclus · gris exclu · orange désaccord · ? égalité. Touchez pour inclure ou exclure.",
+      "Blue included · grey excluded · orange disagreement · ? tie. Tap to include or exclude."));
+    const board = document.createElement("div");
+    board.className = "proposal";
+    box.appendChild(board);
+    const cells = new Set(preview.cells);
+    for (const [i,on] of changes) on ? cells.add(i) : cells.delete(i);
+    const stats = line("");
+    stats.setAttribute("role","status");
+    const compare = () => {
+      const ties = [...preview.ties].filter(i => !changes.has(i)).length;
+      const current = this._entityRegions().monitoring;
+      const known = current.size && !["unknown","unavailable"].includes(this._hass.states[this._regionsEntity()]?.state);
+      const outside = set => [...set].filter(i => !cells.has(i)).length;
+      const removed = outside(current);
+      // Flood the unselected border to distinguish internal holes from recesses.
+      const exterior = new Set();
+      for (let i=0; i<320; i++) {
+        if (!cells.has(i) && (i<16 || i>=304 || i%16===0 || i%16===15)) exterior.add(i);
+      }
+      for (const i of exterior) {
+        for (const j of [i-16,i+16,i-1,i+1]) {
+          if (j>=0 && j<320 && Math.abs(i%16-j%16)<=1 && !cells.has(j)) exterior.add(j);
+        }
+      }
+      const holes = 320-cells.size-exterior.size;
+      const hardware = [...this._entityZones()].filter(([,z]) => outside(z.cells)).map(([id]) => id);
+      const soft = [...this._soft()].filter(([,z]) => {
+        for (let i=0; i<320; i++) {
+          const x = (8-i%16)*50, y = Math.floor(i/16)*50;
+          if (!cells.has(i) && z.x0 < x && z.x1 > x-50 && z.y0 < y+50 && z.y1 > y) return true;
+        }
+        return z.x0 < -400 || z.x1 > 400 || z.y0 < 0 || z.y1 > 1000;
+      }).map(([id]) => id);
+      stats.textContent = [
+        cells.size + tr(" cases"," cells"),
+        ties + tr(" à trancher"," unresolved"),
+        known ? "+" + (cells.size-current.size+removed) + " / −" + removed : tr("Surveillance inconnue","Unknown monitoring"),
+        holes && holes + tr(" cases enclavées"," enclosed empty cells"),
+        hardware.length && tr("Zones hors périmètre ","Hardware outside ") + hardware.join(", "),
+        soft.length && tr("Zones logicielles hors périmètre ","Software outside ") + soft.join(", "),
+      ].filter(Boolean).join(" · ");
+    };
+    for (let pos=0; pos<320; pos++) {
+      const i = this._top ? pos : (19-Math.floor(pos/16))*16+pos%16;
+      const button = document.createElement("button");
+      button.dataset.cell = i;
+      button.setAttribute("aria-label", Math.floor(i/16) + ", " + i%16);
+      const paint = () => {
+        const tie = preview.ties.has(i) && !changes.has(i);
+        button.textContent = tie ? "?" : changes.has(i) ? cells.has(i) ? "+" : "−" : "";
+        button.setAttribute("aria-pressed", tie ? "mixed" : String(cells.has(i)));
+        button.classList.toggle("uncertain",preview.disputed.has(i) && !changes.has(i));
+      };
+      button.onclick = () => {
+        changes.set(i,!cells.has(i));
+        if (cells.has(i)) cells.delete(i); else cells.add(i);
+        paint();
+        compare();
+      };
+      paint();
+      board.appendChild(button);
+    }
+    const svg = this._el("svg",{viewBox:"0 0 16 20","aria-hidden":"true"});
+    for (const r of preview.results) {
+      if (!r.poly) continue;
+      const points = r.poly.map(([x,y]) => [x,this._top ? y : 20-y].join(",")).join(" ");
+      svg.appendChild(this._el("polygon",{points,stroke:"#064",fill:"none","stroke-width":0.1}));
+    }
+    board.appendChild(svg);
+    compare();
   }
 
   _renderWalk(targetsState) {
@@ -516,12 +751,22 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
       (restricted ? " " + t("restricted") : "");
     const controls = box.querySelector(".buttons");
     controls.replaceChildren();
+    const preview = box.querySelector(".preview");
+    preview.replaceChildren();
+    if (w?.status === "finished" && w.mount !== "ceiling" && setup) this._previewWalk(preview, w);
     const add = (name, action, disabled = false) => {
       const button = document.createElement("button");
       button.textContent = t(name);
       button.dataset.action = name;
       button.disabled = disabled;
-      button.onclick = () => { action(); this._render(); };
+      button.onclick = () => {
+        if (this._plan && ["lap","discard","restart","cancel"].includes(name)) {
+          if (name === "lap" && this._plan.changes.size && !confirm(t("confirm"))) return;
+          if (name === "lap") this._plan = null;
+        }
+        action();
+        this._render();
+      };
       controls.appendChild(button);
     };
     if (!w) {
@@ -538,13 +783,13 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
       add("finish", () => { w.status = "finished"; }, !w.samples.length);
     }
     if (w.status !== "recording") {
-      if (w.lap > 1) add("discard", () => { if (confirm(t("confirm"))) w.discardLap(); });
+      if (w.lap > 1) add("discard", () => { if (confirm(t("confirm"))) { this._plan = null; w.discardLap(); } });
       add("export", () => this._exportWalk(), !w.samples.length);
       add("restart", () => {
-        if (!w.dirty || confirm(t("confirm"))) { this._endWalk(); this._beginWalk(); }
+        if ((!w.dirty && !this._plan?.changes.size) || confirm(t("confirm"))) { this._endWalk(); this._beginWalk(); }
       }, !!blocked);
     }
-    add("cancel", () => { if (!w.dirty || confirm(t("confirm"))) this._endWalk(); });
+    add("cancel", () => { if ((!w.dirty && !this._plan?.changes.size) || confirm(t("confirm"))) this._endWalk(); });
   }
 
 
@@ -713,6 +958,14 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
         .walk button[data-action="cancel"] { background:var(--secondary-background-color); color:var(--primary-text-color); }
         .walk .buttons { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
         .walk .buttons button { min-height:44px; white-space:normal; }
+        .preview { max-width:480px; margin:auto; }
+        .preview .buttons button { background:var(--primary-color,#19567d); }
+        .preview .buttons button:disabled { background:#12664b; color:white; opacity:1; }
+        .proposal { position:relative; display:grid; grid-template-columns:repeat(16,1fr); max-width:480px; margin:auto; gap:0; }
+        .proposal button { padding:0; min-width:0; width:100%; min-height:0; height:auto; aspect-ratio:1; border:1px solid #fff4; border-radius:0; color:#152337; background:#adb8c6; font-size:12px; }
+        .proposal button[aria-pressed=true] { background:#68bafa; }
+        .proposal button.uncertain { background-image:repeating-linear-gradient(45deg,transparent 0 4px,#ffac27 4px 7px); }
+        .proposal svg { position:absolute; inset:0; pointer-events:none; }
         .walk .progress { font-weight:600; }
       </style>
       <ha-card>
@@ -728,6 +981,7 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
         <section class="walk" hidden>
           <div class="guide"></div><div class="stats"></div>
           <div class="progress" role="status"></div><div class="buttons"></div>
+          <div class="preview"></div>
         </section>
         <div class="tools"></div>
         <div class="panel"></div>

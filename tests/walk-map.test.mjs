@@ -111,3 +111,73 @@ test("capture stays bounded even if left running", () => {
   assert.equal(w.status, "limit");
   assert.equal(replay(w).samples.length, 7200);
 });
+
+import {walkCells, walkPreview} from "../custom_components/aqara_fp400/www/aqara-fp400-zone-card.js";
+
+const square = [[2,2],[8,2],[8,8],[2,8],[2,2]];
+function lap(poly=square, lap=1, n=10) {
+  const samples = [];
+  for (let i=1; i<poly.length; i++) {
+    for (let j=i===1 ? 0 : 1; j<=n; j++) {
+      const [x,y] = poly[i].map((v,k) => poly[i-1][k]+(v-poly[i-1][k])*j/n);
+      samples.push({x:(8-x)*50,y:y*50,ms:samples.length*500,lap,target:1,segment:lap});
+    }
+  }
+  return samples;
+}
+const preview = (samples,margin=0) => walkPreview({mount:"left_corner",samples},margin);
+test("raster uses cell centres, Euclidean margins and native bounds", () => {
+  assert.equal(preview(lap()).cells.size,36);
+  assert.equal(preview(lap(),25).cells.size,60);
+  assert.equal(preview(lap(),50).cells.size,64);
+  assert.equal(walkCells([[0,0],[16,0],[16,20],[0,20]],50).size,320);
+  assert.equal(walkCells([[0.5,0.5],[1.5,0.5],[1.5,1.5],[0.5,1.5]],0).size,4);
+  assert.throws(() => preview(lap(),100));
+});
+test("L-shaped walk preserves recess", () => {
+  const result = preview(lap([[2,2],[8,2],[8,5],[5,5],[5,8],[2,8],[2,2]]));
+  assert.equal(result.cells.size,27);
+  assert.ok(!result.cells.has(6*16+6));
+});
+test("gaps, interruptions, identity changes and impossible speeds cannot vote", () => {
+  for (const change of [{ms:6001},{ms:5100,x:180},{target:2},{reason:"ambiguous"},{segment:2},{x:500}]) {
+    const samples = lap();
+    Object.assign(samples[9],change);
+    assert.equal(preview(samples).results[0].error,"gap");
+  }
+  assert.throws(() => walkPreview({mount:"ceiling",samples:lap()}));
+});
+test("open, short, flat and crossed loops rejected", () => {
+  assert.equal(preview(lap().slice(0,-4)).results[0].error,"open");
+  assert.equal(preview(lap(square,1,4)).results[0].error,"short");
+  assert.equal(preview(lap([[2,2],[8,2],[2,2]])).results[0].error,"flat");
+  assert.equal(preview(lap([[2,2],[8,8],[8,2],[2,8],[2,2]])).results[0].error,"cross");
+  assert.equal(preview(lap().slice(0,-2)).count,1);
+});
+test("one vote per valid lap, explicit ties, no bias from duration", () => {
+  const small = lap([[2,2],[6,2],[6,6],[2,6],[2,2]],2,40);
+  const two = [...lap(),...small,...lap(square,3).slice(0,4)];
+  const p = preview(two);
+  assert.deepEqual([p.count,p.cells.size,p.ties.size],[2,16,20]);
+  const three = preview([...two,...lap(square,4)]);
+  assert.deepEqual([three.cells.size,three.ties.size,three.disputed.size],[36,0,20]);
+});
+
+import {spawnSync} from "node:child_process";
+import {walkNativeCell} from "../custom_components/aqara_fp400/www/aqara-fp400-zone-card.js";
+
+test("native cell parity with Python across signed values, ties and ceiling offset", () => {
+  const script = `
+import runpy, json
+cell = runpy.run_path("custom_components/aqara_fp400/const.py")["cell_from_position"]
+print(json.dumps([[x,y,c,cell(x,y,ceiling=c)] for c in (False,True)
+    for x in range(-399,401) for y in ([-400,-351,-350,-1,0,49,50,399] if c else [0,49,50,999])]))
+`;
+  const result = spawnSync("python3",["-B","-c",script],{encoding:"utf8"});
+  assert.equal(result.status,0,result.stderr);
+  for (const [x,y,ceiling,expected] of JSON.parse(result.stdout)) {
+    assert.deepEqual(walkNativeCell(x,y,ceiling ? "ceiling" : "left_corner"),expected);
+  }
+  assert.equal(walkNativeCell(-400,0,"wall"),null);
+  assert.equal(walkNativeCell(0,-1,"right_corner"),null);
+});
