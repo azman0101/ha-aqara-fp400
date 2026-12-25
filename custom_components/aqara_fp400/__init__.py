@@ -33,7 +33,6 @@ from .const import (
     GRID_ROWS,
     ISSUE_UNTRUSTED_FABRIC,
     LOGGER,
-    NABU_CASA_VENDOR_ID,
     MAX_SOFTWARE_ZONES,
     PRODUCT_ID_FP400,
     REGIONS,
@@ -113,7 +112,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FP400ConfigEntry) -> boo
             node.node_id,
             "unknown" if vendor is None else f"0x{vendor:04X}",
         )
-        _check_fabric_vendor(hass, fp)
+        ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_UNTRUSTED_FABRIC}_{fp.node_id}")
         async_dispatcher_send(hass, SIGNAL_NEW_NODE, fp)
 
     nodes = client.get_nodes()
@@ -165,32 +164,6 @@ def _describe(node: MatterNode) -> str:
     vendor_text = f"0x{vendor:04X}" if isinstance(vendor, int) else "?"
     product_text = f"0x{product:04X}" if isinstance(product, int) else "?"
     return f"{node.node_id} ({attrs.get('0/40/3') or 'unnamed'}, vendor {vendor_text}, product {product_text})"
-
-
-@callback
-def _check_fabric_vendor(hass: HomeAssistant, fp: FP400Node) -> None:
-    """Raise a repair issue, visible without logs, when the fabric's vendor ID is one the FP400 refuses."""
-    issue_id = f"{ISSUE_UNTRUSTED_FABRIC}_{fp.node_id}"
-    if fp.fabric_vendor_id != NABU_CASA_VENDOR_ID:
-        ir.async_delete_issue(hass, DOMAIN, issue_id)
-        return
-    LOGGER.warning(
-        "%s is controlled through a fabric with vendor ID 0x%04X: the FP400 refuses zones, regions, settings"
-        " and the position stream from it. Set another vendor ID on the Matter server and commission the"
-        " devices again (see the README's Requirements)",
-        fp.name,
-        NABU_CASA_VENDOR_ID,
-    )
-    ir.async_create_issue(
-        hass,
-        DOMAIN,
-        issue_id,
-        is_fixable=False,
-        severity=ir.IssueSeverity.WARNING,
-        translation_key=ISSUE_UNTRUSTED_FABRIC,
-        translation_placeholders={"name": fp.name, "vendor_id": f"0x{NABU_CASA_VENDOR_ID:04X}"},
-        learn_more_url="https://github.com/azman0101/ha-aqara-fp400#requirements",
-    )
 
 
 def _serial(node: MatterNode) -> str:
@@ -281,30 +254,34 @@ async def _async_register_card(hass: HomeAssistant) -> None:
     from aiohttp.web_fileresponse import CONTENT_TYPES
     from homeassistant.components.http import StaticPathConfig
 
-    hass.data[f"{DOMAIN}_card_registered"] = True
     # Some images map .js to text/plain; with nosniff the browser then refuses the module.
     mimetypes.add_type("text/javascript", ".js")
     with contextlib.suppress(AttributeError):
         CONTENT_TYPES.add_type("text/javascript", ".js")
-    card = Path(__file__).parent / "www" / "aqara-fp400-zone-card.js"
-    await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(card), cache_headers=False)])
+    paths = [CARD_URL, f"/{DOMAIN}/aqara-fp400-radar-card.js"]
+    www = Path(__file__).parent / "www"
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(path, str(www / Path(path).name), cache_headers=False) for path in paths]
+    )
+    hass.data[f"{DOMAIN}_card_registered"] = True
     version = (await async_get_integration(hass, DOMAIN)).version
-    url = f"{CARD_URL}?v={version}"
 
     lovelace = hass.data.get("lovelace")
     resources = getattr(lovelace, "resources", None)
     if resources is None or not hasattr(resources, "async_create_item"):
-        LOGGER.warning("Lovelace resources are in YAML mode; add %s as a module resource yourself", url)
+        LOGGER.warning("Lovelace resources are in YAML mode; add %s as a module resource yourself", ", ".join(paths))
         return
     if not getattr(resources, "loaded", True):
         await resources.async_load()
-    for item in resources.async_items():
-        if not str(item.get("url", "")).startswith(CARD_URL):
-            continue
-        if item["url"] != url:
-            await resources.async_update_item(item["id"], {"url": url})
-        return
-    await resources.async_create_item({"res_type": "module", "url": url})
+    for path in paths:
+        url = f"{path}?v={version}"
+        for item in resources.async_items():
+            if str(item.get("url", "")).partition("?")[0] == path:
+                if item["url"] != url:
+                    await resources.async_update_item(item["id"], {"url": url})
+                break
+        else:
+            await resources.async_create_item({"res_type": "module", "url": url})
 
 
 # ---------------------------------------------------------------------------

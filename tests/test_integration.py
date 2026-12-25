@@ -1239,11 +1239,11 @@ async def _setup_with_fabric(hass: HomeAssistant, matter_client: MagicMock, vend
     return node, entry
 
 
-@pytest.mark.parametrize(("vendor_id", "issue"), [(0x134B, True), (0xFFF1, False)])
-async def test_untrusted_fabric_vendor_raises_repair_issue(
+@pytest.mark.parametrize(("vendor_id", "issue"), [(0x134B, False), (0xFFF1, False)])
+async def test_vendor_alone_does_not_raise_repair_issue(
     hass: HomeAssistant, matter_client: MagicMock, enable_custom_integrations: None, vendor_id: int, issue: bool
 ) -> None:
-    """A fabric with the add-on's default vendor ID is reported in Repairs, not only in debug logs."""
+    """Recent devices accept the default fabric ID."""
     from homeassistant.helpers import issue_registry as ir
 
     node, _ = await _setup_with_fabric(hass, matter_client, vendor_id)

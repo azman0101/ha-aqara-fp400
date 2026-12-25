@@ -36,25 +36,18 @@ your entities, zone names and history.
   1.5.0 or newer (it gained them in [#1079](https://github.com/matter-js/matterjs-server/pull/1079)). The Home
   Assistant Matter Server add-on has it from version 9.3.0. Reading works without it; zone commands and the position
   stream need it, and fail on older servers with "Attribute … on cluster 291503114 unknown".
-- **A Matter fabric with a vendor ID the FP400 trusts.** The device answers every explicit read, write and command on its
-  vendor clusters with `UnsupportedAttribute` (status 134) when the fabric's vendor ID is 0x134B — the Nabu Casa ID the
-  Home Assistant Matter Server add-on commissions with — even though it advertises the attributes. Plain occupancy and
-  the scalar attributes still arrive, but zones, regions, settings writes and the position stream fail. It works from a
-  fabric with the Matter test vendor ID 0xFFF1 (65521), the OHF Matter Server's default when run standalone. The add-on
-  can be switched to it in its configuration (the last `--vendorid` on the command line wins; the env-var option does
-  not override it):
+- Upstream reports that firmware 1.2.0.6 accepts the default Matter fabric (0x134B).
+  On older firmware check for failed vendor reads and firmware updates before considering
+  a fabric change. Changing fabric can require commissioning every device again.
+  Matter Server 1.6.0 introduced official cluster labels. This fork supports both label sets.
 
-  ```yaml
-  matter_server_args:
-    - "--vendorid"
-    - "65521"
-  ```
+## Optional radar display
 
-  A different vendor ID is a different fabric, so every Matter device on that server has to be commissioned again, not
-  just the FP400. Restarting the server with the new vendor ID is not enough: devices commissioned before keep the old
-  fabric until they are commissioned again. No Aqara Home setup is needed. Other vendor IDs (0x115F, Amazon, Apple) are
-  untested. While the FP400 is still on a 0x134B fabric, the integration shows a warning under Settings → System →
-  Repairs.
+Add a manual card with `type: custom:aqara-fp400-radar-card`. Select the zones sensor
+with `entity` for installations with several devices. The live tracking switch can be
+turned on here. Keep `turn_off_button` disabled on shared screens to avoid stopping tracking.
+YAML resource users should add `/aqara_fp400/aqara-fp400-radar-card.js` as a module.
+This fork retains `aqara_fp400`. Avoid running both integrations for the same device.
 
 ## What you get
 
@@ -162,8 +155,6 @@ outside the monitoring range are shaded. Turn on the live tracking switch to see
 
 The integration logs little at the default level. To see what it does:
 
-- **Repairs:** Settings → System → Repairs shows a warning when the FP400 is controlled through a fabric whose vendor ID
-  it refuses (0x134B, the add-on's default).
 - **Diagnostics:** Settings → Devices & services → Aqara FP400 (Matter) → ⋮ → Download diagnostics. It lists the nodes
   on the Matter server with their vendor and product IDs, whether each is recognised as an FP400, the fabric vendor ID,
   and the vendor-cluster attributes the server holds. No serial numbers or zone names.

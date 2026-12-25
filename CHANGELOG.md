@@ -3,6 +3,15 @@
 Releases of the azman0101 fork. Earlier versions are
 [RAR/ha-aqara-fp400](https://github.com/RAR/ha-aqara-fp400) releases.
 
+## 1.3.7
+
+- Keep the existing aqara_fp400 domain, entity registrations and services.
+- Include software zones, target hold, ceiling support, last-motion restoration and
+  Walk & Map capture (step 1 only) from the fork since 1.3.6.
+- Add an optional radar card and improve visibility of overlapping boundary lines.
+- Add Dutch, German, Spanish, Basque and Turkish translations.
+- Clear obsolete fabric warnings. Actual read failures still appear in the logs.
+
 ## 1.3.6
 
 - Position updates are limited to two per second. While someone moves, the device
