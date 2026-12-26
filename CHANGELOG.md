@@ -3,6 +3,11 @@
 Releases of the azman0101 fork. Earlier versions are
 [RAR/ha-aqara-fp400](https://github.com/RAR/ha-aqara-fp400) releases.
 
+## 1.3.10b2 (pre-release)
+
+- Walk & Map no longer pauses again after each confirmation when the radar keeps the old, frozen track of a walker who left and came back. The new ID still needs one confirmation.
+- The resume button is hidden during tracking loss, when there is no target to confirm. Progress towards three stable observations is shown.
+
 ## 1.3.10b1 (pre-release)
 
 - Walk & Map can resume after a tracking loss: earlier segments are kept and the card waits for fresh positions.
