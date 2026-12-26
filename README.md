@@ -237,6 +237,9 @@ Other messages in the same log:
 
 ## Walk & Map · perimeter preview
 
+**[Try the offline review kit](docs/walk-map/README.md)** with three synthetic walks,
+expected results and a standalone HTML viewer. No Home Assistant setup is required.
+
 The **Monitoring** layer has a read-only perimeter recorder. After a continuous lap it previews the
 perimeter on a separate local grid. No mask is written and no background learning starts. See the
 [implementation plan](docs/FP400_WALK_AND_MAP_IMPLEMENTATION_PLAN.md) for subsequent phases.

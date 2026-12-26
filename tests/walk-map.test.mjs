@@ -181,3 +181,32 @@ print(json.dumps([[x,y,c,cell(x,y,ceiling=c)] for c in (False,True)
   assert.equal(walkNativeCell(-400,0,"wall"),null);
   assert.equal(walkNativeCell(0,-1,"right_corner"),null);
 });
+
+import {readFileSync} from "node:fs";
+
+test("public offline viewer matches the generator byte for byte", () => {
+  const built = spawnSync(process.execPath, ["tools/walk-offline.mjs"]);
+  assert.equal(built.status, 0, built.stderr.toString());
+  assert.ok(built.stdout.equals(readFileSync("docs/walk-map/viewer.html")),
+    "Refresh with node tools/walk-offline.mjs > docs/walk-map/viewer.html");
+});
+
+test("public review fixtures reproduce the documented outcomes", () => {
+  for (const [name, sizes, ties] of [
+    ["l", [95, 140, 145], [0, 0, 0]],
+    ["tie", [16, 32, 36], [20, 28, 28]],
+    ["open", [0, 0, 0], [0, 0, 0]],
+  ]) {
+    const data = parseWalk(readFileSync("docs/walk-map/synthetic-" + name + ".json", "utf8"));
+    for (const s of data.samples) {
+      assert.deepEqual(walkNativeCell(s.x, s.y, data.mount), [s.row, s.col]);
+    }
+    for (const [i, margin] of [0, 25, 50].entries()) {
+      const result = walkPreview(data, margin);
+      assert.equal(result.cells.size, sizes[i]);
+      assert.equal(result.ties.size, ties[i]);
+      if (name === "open") assert.equal(result.results[0].error, "open");
+      else assert.equal(result.count, name === "tie" ? 2 : 1);
+    }
+  }
+});
