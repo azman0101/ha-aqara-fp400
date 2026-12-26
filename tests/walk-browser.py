@@ -60,6 +60,34 @@ def exercise(browser, url, width):
       if (!radar.shadowRoot.querySelector("svg") || radar._config.turn_off_button) throw Error("radar");
       radar.remove();
     }""")
+    page.evaluate("""() => {
+      const c = document.querySelector("aqara-fp400-zone-card");
+      const picker = window.customCards.find(card => card.type === "aqara-fp400-zone-card");
+      const states = {}, entities = {};
+      const add = (id, state, attributes, device_id="second") => {
+        states[id] = {state, attributes};
+        entities[id] = {device_id, platform:"aqara_fp400"};
+      };
+      add("sensor.first_zones", 0, {zones:[],max_zones:8}, "first");
+      add("sensor.second_zones", 0, {zones:[],max_zones:8});
+      add("sensor.personnes", 0, {targets:[], live_tracking:true});
+      add("sensor.secteurs", 0, {regions:{monitoring:[[0,1]]}});
+      add("select.pose","side_mount",{options:["side_mount","top_mount"]});
+      add("select.coin","right_corner",{options:["wall","left_corner","right_corner"]});
+      add("select.sens","auto",{options:["auto","disabled","enabled"]});
+      add("number.hauteur",2000,{device_class:"distance"});
+      const h = {states,entities,callService: (...args) => window.writes.push(args)};
+      const config = picker.getEntitySuggestion(h,"select.coin").config;
+      if (config.entity !== "sensor.second_zones" ||
+          c.constructor.getStubConfig(h,["select.coin"]).entity !== config.entity ||
+          c.constructor.getStubConfig(h).entity !== "sensor.select_fp400_zones") throw Error("picker");
+      c.setConfig(config);
+      c.hass = h;
+      if (c._walkSetup()?.mount !== "right_corner" || c._regionsEntity() !== "sensor.secteurs")
+        throw Error("translated controls");
+      if (window.writes.length) throw Error("unexpected service call");
+    }""")
+    page.evaluate(MOCK)
     page.locator(".layer").filter(has_text="Surveillance").tap()
 
     def tap(name):
