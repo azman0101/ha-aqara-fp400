@@ -136,6 +136,13 @@ rejected. For ambiguous installation controls you can specify
 `install_mode_entity`, `side_install_entity`, `install_height_entity` and
 `coordinate_reverse_entity`. Walk & Map requires an unambiguous setup.
 
+Region edits replace the entire device mask. The editor switches to read-only
+when the regions sensor cannot be associated with the selected device, the
+region is unavailable, the monitoring mask is empty or a write is unconfirmed.
+If the reported mask changes while you draw, discard the draft and review the
+new mask before editing again. This check uses Home Assistant state and does
+not force a fresh Matter read.
+
 To add the card manually, use this example.
 
 ```yaml

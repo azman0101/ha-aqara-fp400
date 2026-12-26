@@ -24,7 +24,7 @@ MOCK = """
   window.writes = [];
   const entity = {device_id:"test"};
   const hass = {
-    language: "fr", states, entities:{[zone]:entity, [people]:entity},
+    language: "fr", states, entities:{[zone]:entity, [people]:entity, "sensor.test_regions":entity},
     callService: (...args) => window.writes.push(args),
   };
   card.setConfig({entity:zone, crop:true});
@@ -87,6 +87,46 @@ def exercise(browser, url, width):
         throw Error("translated controls");
       if (window.writes.length) throw Error("unexpected service call");
     }""")
+    page.evaluate(MOCK)
+    for case in ("missing", "unknown", "unavailable", "mismatch", "ambiguous", "valid", "lost", "changed"):
+        page.evaluate(MOCK)
+        page.evaluate("""scenario => {
+          const c = document.querySelector("aqara-fp400-zone-card"), h = c._hass;
+          const id = "sensor.test_regions";
+          if (scenario === "missing") delete h.states[id];
+          if (["unknown","unavailable"].includes(scenario)) h.states[id].state = scenario;
+          if (scenario === "mismatch") {
+            h.entities = {...h.entities,[id]:{device_id:"other"}};
+            c.setConfig({entity:"sensor.test_zones",regions_entity:id});
+          }
+          if (scenario === "ambiguous") {
+            h.entities = {...h.entities,"sensor.other":{device_id:"test"}};
+            h.states["sensor.other"] = h.states[id];
+          }
+          c.hass = h;
+          window.changeRegion = () => {
+            if (scenario === "lost") delete h.states[id];
+            if (scenario === "changed") h.states[id].attributes.regions.monitoring.pop();
+            c.hass = h;
+          };
+        }""",case)
+        page.locator(".layer").filter(has_text="Surveillance").tap()
+        page.locator('[data-index="17"]').tap()
+        save = page.locator(".footer .actions button:last-child")
+        if case in ("lost","changed"):
+            assert save.is_enabled()
+            page.evaluate("changeRegion()")
+            assert page.locator(".footer .ghost").is_enabled()
+        if case == "valid":
+            save.tap()
+            assert page.evaluate("writes.length === 1 && writes[0][1] === 'set_region' && writes[0][2].cells.length === 319")
+        else:
+            assert save.is_disabled(), case
+            assert page.locator(".panel button").is_disabled()
+            assert "bloquée" in page.locator(".footer .hint").inner_text()
+            page.evaluate("document.querySelector('aqara-fp400-zone-card')._saveRegion()")
+            assert page.evaluate("writes") == [], case
+        assert page.evaluate("document.body.scrollWidth <= innerWidth")
     page.evaluate(MOCK)
     page.locator(".layer").filter(has_text="Surveillance").tap()
 
