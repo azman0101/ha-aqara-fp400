@@ -3,6 +3,12 @@
 Releases of the azman0101 fork. Earlier versions are
 [RAR/ha-aqara-fp400](https://github.com/RAR/ha-aqara-fp400) releases.
 
+## 1.3.10b1 (pre-release)
+
+- Walk & Map can resume after a tracking loss: earlier segments are kept and the card waits for fresh positions.
+- When no automatic lap qualifies, a separate local draft can link the segments of a split lap. Each link is confirmed by hand. Unobserved segments are drawn dashed.
+- Preview only: nothing is written to the radar. Physical verification is still outstanding.
+
 ## 1.3.9
 
 - The Home Assistant card picker can suggest the zone card for the selected FP400. Renamed or translated sensors and installation controls are discovered on the same device.
