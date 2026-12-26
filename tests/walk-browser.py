@@ -85,6 +85,37 @@ def exercise(browser, url, width):
     page.evaluate("moveSensor()")
     assert "Montage" in page.locator(".progress").inner_text()
     assert page.evaluate("writes") == []
+    page.evaluate(MOCK)
+    page.evaluate("""() => {
+      const c = document.querySelector("aqara-fp400-zone-card");
+      c._mode = "monitoring";
+      c._beginWalk();
+      const points = [[3,2],[3,2],[13,2],[13,8],[8,8],[8,15],[3,15],[3,2]];
+      let i = 0;
+      for (let k=1; k<points.length; k++) {
+        for (let j=0; j<=12; j++) {
+          const [x,y] = points[k].map((v,d) => points[k-1][d]+(v-points[k-1][d])*j/12);
+          c._walk.observe(new Date(1700000010000+i++*500).toISOString(),
+            [{id:1,type:"person",x:(8-x)*50,y:y*50,row:Math.floor(y),col:Math.floor(x)-(Number.isInteger(x) && x%2 ? 1 : 0)}]);
+        }
+      }
+      c._walk.status = "finished";
+      c._render();
+    }""")
+    assert page.locator(".proposal button").count() == 320
+    page.locator('[data-margin="0"]').tap()
+    assert page.locator('.proposal [aria-pressed=true]').count() == 95
+    cell = page.locator('[data-cell="0"]')
+    cell.tap()
+    assert cell.get_attribute("aria-pressed") == "true"
+    page.locator('[data-margin="25"]').tap()  # dismissed confirmation
+    assert cell.get_attribute("aria-pressed") == "true"
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator('[data-margin="25"]').tap()
+    assert cell.get_attribute("aria-pressed") == "false"
+    assert page.evaluate("document.body.scrollWidth <= innerWidth && writes.length === 0")
+    if os.getenv("WALK_SCREENSHOT") and width == 1100:
+        page.locator(".preview").screenshot(path=os.environ["WALK_SCREENSHOT"])
     page.goto(url)
     page.locator('input[type=file]').set_input_files(
         {"name": "synthetic.json", "mimeType": "application/json", "buffer": trace}

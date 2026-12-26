@@ -235,10 +235,13 @@ Other messages in the same log:
   (often the hub itself), not to the FP400.
 - `DCL revocation lookup failed`: harmless, unrelated to commissioning.
 
-## Walk & Map · recording preview
+## Walk & Map · perimeter preview
 
-The **Monitoring** layer has a read-only perimeter recorder. This first step captures a walk for inspection.
-It does not estimate walls, change the monitoring mask or start background learning. See the
+**[Try the offline review kit](docs/walk-map/README.md)** with three synthetic walks,
+expected results and a standalone HTML viewer. No Home Assistant setup is required.
+
+The **Monitoring** layer has a read-only perimeter recorder. After a continuous lap it previews the
+perimeter on a separate local grid. No mask is written and no background learning starts. See the
 [implementation plan](docs/FP400_WALK_AND_MAP_IMPLEMENTATION_PLAN.md) for subsequent phases.
 
 1. Check the physical mount, height and coordinate direction. Enable live tracking separately and finish any edits.
@@ -254,7 +257,34 @@ It does not estimate walls, change the monitoring mask or start background learn
    The recorder keeps up to 7,200 observations in memory. Navigation or unloading the card can discard them.
    A browser or mobile webview may suppress the exit warning or block blob downloads.
 
+### Reviewing the proposal
+
+Wait for three samples at the start. Walk for at least 10 seconds, finish within
+75 cm of the start and stay within the grid. Within a lap, samples are filtered with a three-sample
+median. A short loss of tracking is bridged by a straight line if the two positions are no more than
+1.5 s and 1 m apart. A longer break excludes the lap. So do an ambiguity or a change of target
+between two positions used for the contour, a crossing or an invalid loop. After the last accepted
+position they are ignored: a completed loop still counts if it passes every check on its own, and an
+open one stays open. If a second person arrives once you are back at the start, choose **Finish lap**
+rather than resuming. Walking up to about 1.5 m past the start is trimmed.
+The contour follows recesses and is simplified at 20 cm. Ceiling is recording only.
+
+A cell centre inside, on the line or within 0, 25 (default) or 50 cm counts as inside.
+Each valid lap casts one vote. Orange marks disagreements. Tap a question mark once
+to include or twice to exclude. Corrections stay in memory and are absent from JSON.
+The comparison uses the displayed monitoring snapshot. Empty or missing masks
+are unknown. Check hardware and software zone warnings before interpreting the result.
+Corner alignment remains unverified. This preview cannot apply settings.
+
 ### Private replay without Home Assistant
+
+For a standalone file run `node tools/walk-offline.mjs > /tmp/fp400.html`.
+Open it in a browser and select the exported JSON. The proposal always uses the
+whole trace. The time slider controls only the trajectory. The offline viewer
+has no current monitoring mask or zone information.
+
+For the trajectory alone, use the local replay server below.
+
 
 With Node.js 22, run the following from the repository root on the computer where you will view the recording.
 
@@ -271,7 +301,7 @@ Only use synthetic data for public reports and fixtures.
 
 ### Testing Walk & Map
 
-Run `node --test tests/walk-map.test.mjs` with Node.js 22. No npm dependencies are needed.
+Run `node --test tests/walk-map.test.mjs` with Node.js 22 and Python 3 for cell parity. No npm dependencies are needed.
 For touch and download checks, install Playwright in an isolated Python environment and run:
 
 ```sh
