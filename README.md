@@ -123,7 +123,27 @@ single-column test zones.
 
 ## Zone card
 
-The integration serves a Lovelace card (pictured above); add it as a manual card:
+Choose an FP400 entity in the card picker to suggest the zone card for that
+device. With several radars, select the intended Zones sensor explicitly if
+the picker cannot identify a unique match. Replace the placeholder
+`sensor.select_fp400_zones` before saving.
+
+The card looks for regions, targets, installation height and mounting selects
+on the same device by their attributes. This works with translated or renamed
+entities. Existing default names remain a fallback. Explicit `regions_entity`
+and `targets_entity` settings take precedence. A known device mismatch is
+rejected. For ambiguous installation controls you can specify
+`install_mode_entity`, `side_install_entity`, `install_height_entity` and
+`coordinate_reverse_entity`. Walk & Map requires an unambiguous setup.
+
+Region edits replace the entire device mask. The editor switches to read-only
+when the regions sensor cannot be associated with the selected device, the
+region is unavailable, the monitoring mask is empty or a write is unconfirmed.
+If the reported mask changes while you draw, discard the draft and review the
+new mask before editing again. This check uses Home Assistant state and does
+not force a fresh Matter read.
+
+To add the card manually, use this example.
 
 ```yaml
 type: custom:aqara-fp400-zone-card
@@ -245,7 +265,7 @@ perimeter on a separate local grid. No mask is written and no background learnin
 [implementation plan](docs/FP400_WALK_AND_MAP_IMPLEMENTATION_PLAN.md) for subsequent phases.
 
 1. Check the physical mount, height and coordinate direction. Enable live tracking separately and finish any edits.
-   Use the default installation entity names and a targets sensor from the same device as the zones sensor.
+   Use installation controls and a targets sensor from the same device as the zones sensor.
    If a monitoring mask is already active, the sensor may be unable to follow you outside it.
 2. Select **Monitoring → Record perimeter**. Walk alone along the walls and return to your starting point.
    Keep the view open. Three consecutive observations of one person start a segment. A gap over 1.5 seconds,

@@ -262,3 +262,104 @@ test("ambiguity and target changes only void a lap when a later position would b
     assert.equal(preview(between).results[0].error, "gap", reason);
   }
 });
+
+import {suggestedZones, relatedEntity} from "../custom_components/aqara_fp400/www/aqara-fp400-zone-card.js";
+
+function registry(entries) {
+  const states = {}, entities = {};
+  for (const [id, device_id, attributes, platform="aqara_fp400"] of entries) {
+    states[id] = {attributes};
+    entities[id] = {device_id, platform};
+  }
+  return {states, entities};
+}
+
+test("zone suggestions follow the selected FP400, even when translated", () => {
+  const zones = {zones:[],max_zones:8};
+  const h = registry([
+    ["sensor.unrelated_zones","X",zones,"other"],
+    ["sensor.one_zones","A",zones],
+    ["sensor.plan","B",zones],
+    ["sensor.positions","B",{targets:[]}],
+    ["switch.incomplete","C",{}],
+  ]);
+  assert.equal(suggestedZones(h),null);
+  assert.equal(suggestedZones(h,"sensor.unrelated_zones"),null);
+  assert.equal(suggestedZones(h,"sensor.positions"),"sensor.plan");
+  assert.equal(suggestedZones(h,"switch.incomplete"),null);
+  assert.equal(relatedEntity(h,{entity:"sensor.plan"},"targets"),"sensor.positions");
+  assert.equal(relatedEntity(h,{entity:"sensor.one_zones"},"targets"),null);
+});
+
+test("ambiguous roles require explicit same-device selection", () => {
+  const h = registry([
+    ["sensor.plan","A",{zones:[],max_zones:8}],
+    ["sensor.a","A",{targets:[]}], ["sensor.b","A",{targets:[]}],
+    ["sensor.c","B",{targets:[]}], ["number.a","A",{unit_of_measurement:"mm"}],
+  ]);
+  const config = {entity:"sensor.plan"};
+  assert.equal(relatedEntity(h,config,"targets"),null);
+  assert.equal(relatedEntity(h,{...config,targets_entity:"sensor.b"},"targets"),"sensor.b");
+  assert.equal(relatedEntity(h,{...config,targets_entity:"sensor.c"},"targets"),null);
+  assert.equal(relatedEntity(h,{...config,targets_entity:"number.a"},"targets"),null);
+  assert.equal(relatedEntity(h,config,"install_height"),"number.a");
+  assert.equal(relatedEntity(h,config,"regions"),null);
+});
+
+test("legacy names remain usable without attributes and never override a known mismatch", () => {
+  const h = registry([
+    ["sensor.a_zones","A",{}], ["sensor.a_regions","B",{}],
+    ["sensor.a_tracked_people","A",{}], ["select.a_side_install","A",{}],
+  ]);
+  const config = {entity:"sensor.a_zones"};
+  assert.equal(relatedEntity(h,config,"regions"),null);
+  assert.equal(relatedEntity(h,config,"targets"),"sensor.a_tracked_people");
+  assert.equal(relatedEntity(h,config,"side_install"),"select.a_side_install");
+});
+
+import {AqaraFp400ZoneCard} from "../custom_components/aqara_fp400/www/aqara-fp400-zone-card.js";
+
+function regionCard() {
+  const c = new AqaraFp400ZoneCard();
+  c._config = {entity:"sensor.a_zones"};
+  c._mode = "monitoring";
+  c._hass = registry([
+    ["sensor.a_zones","A",{zones:[],max_zones:8}],
+    ["sensor.a_regions","A",{regions:{monitoring:[[0,0],[0,1]], entry_exit:[]}}],
+  ]);
+  const sensor = c._hass.states["sensor.a_regions"];
+  sensor.state = "1";
+  c._runService = async () => assert.fail("unexpected region write");
+  return {c, sensor};
+}
+
+test("unreadable masks never seed a blank edit, including direct save calls", async () => {
+  for (const raw of [null,undefined,[],[null],[[0,16]],[[20,0]],[[-1,0]],[[1,2.1]]]) {
+    const {c,sensor} = regionCard();
+    sensor.attributes.regions.monitoring = raw;
+    c._paintRegion(17,true);
+    assert.ok(!c._regionEdit);
+    await c._saveRegion();
+  }
+  const {c} = regionCard();
+  assert.equal(c._startRegionEdit("entry_exit").size,0);
+});
+
+test("recheck sensor identity, mask content and availability before sending a draft", async () => {
+  for (const change of [
+    (c,s) => { s.state = "unavailable"; },
+    (c,s) => { s.attributes.regions.monitoring = [[0,0],[0,2]]; },
+    (c,s) => { s.attributes.pending = {monitoring:true}; },
+    (c,s) => { s.attributes.error = {monitoring:"failed"}; },
+    c => { c._hass.connected = false; },
+    c => { delete c._hass.states["sensor.a_regions"]; },
+    c => { c._hass.entities["sensor.a_regions"].device_id = "B"; },
+  ]) {
+    const {c,sensor} = regionCard();
+    c._paintRegion(17,true);
+    assert.equal(c._regionEdit.cells.size,3);
+    change(c,sensor);
+    assert.equal(c._canEditRegion("monitoring"),false);
+    await c._saveRegion();
+  }
+});

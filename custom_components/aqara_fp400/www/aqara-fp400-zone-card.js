@@ -53,6 +53,8 @@ const REGION_META = {
 // missing language or key. {name} is filled in by _t().
 const STRINGS = {
   fr: {
+    "region.locked": "Lecture seule",
+    "region.blocked": "Édition bloquée. Vérifiez le capteur de régions et son état. Si la région a changé, annulez le brouillon.",
     "region.monitoring": "Surveillance",
     "people.one": "1 personne", "people.other": "{n} personnes", "others": " + {n} autres",
     "live": " · en direct", "live_off": " · suivi désactivé", "sync.synced": "Synchronisé",
@@ -73,6 +75,8 @@ const STRINGS = {
     "walk.late": "Horodatage invalide", "walk.outside": "Hors grille", "walk.limit": "Session pleine. Exportez votre parcours.",
   },
   en: {
+    "region.locked": "Read only",
+    "region.blocked": "Editing blocked. Check the regions sensor and its state. If the region changed, discard the draft.",
     "walk.wall": "Wall", "walk.left_corner": "Left corner", "walk.right_corner": "Right corner", "walk.ceiling": "Ceiling",
     "walk.start": "Record perimeter", "walk.pause": "Pause", "walk.resume": "Confirm target and resume",
     "walk.finish": "Finish lap", "walk.lap": "Add lap", "walk.discard": "Delete last lap",
@@ -136,6 +140,8 @@ const STRINGS = {
     "soft.targets.help": "Which tracked targets turn the zone on: people only (person or child), or all of them, including targets the sensor still reports as unknown or has taken for a pet, a fan or a curtain",
   },
   nl: {
+    "region.locked": "Alleen lezen",
+    "region.blocked": "Bewerken geblokkeerd. Controleer de regiosensor en de status. Verwijder het concept als de regio is gewijzigd.",
     "target.person": "Persoon", "target.not_person": "Geen persoon", "target.fan": "Ventilator", "target.pet": "Huisdier",
     "target.curtain": "Gordijn", "target.green_plants": "Plant", "target.sweeper": "Robotstofzuiger",
     "target.air_purifier": "Luchtreiniger", "target.child": "Kind", "target.unknown": "Onbekend doel",
@@ -184,6 +190,8 @@ const STRINGS = {
     "soft.targets.help": "Welke gevolgde doelen de zone aanzetten: alleen personen (persoon of kind), of alle, ook doelen die de sensor nog als onbekend meldt of voor een huisdier, ventilator of gordijn aanziet",
   },
   de: {
+    "region.locked": "Schreibgeschützt",
+    "region.blocked": "Bearbeitung gesperrt. Regionssensor und Status prüfen. Bei Änderungen den Entwurf verwerfen.",
     "target.person": "Person", "target.not_person": "Keine Person", "target.fan": "Ventilator", "target.pet": "Haustier",
     "target.curtain": "Vorhang", "target.green_plants": "Pflanze", "target.sweeper": "Saugroboter",
     "target.air_purifier": "Luftreiniger", "target.child": "Kind", "target.unknown": "Unbekanntes Ziel",
@@ -558,15 +566,89 @@ export function walkPreview(data, margin = 25) {
   return {results, cells, disputed, ties, count:valid.length};
 }
 
-class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
+// Adapted from RAR/ha-aqara-fp400 ad596b3. Never choose an arbitrary device.
+const FP_DOMAIN = "aqara_fp400";
+function zonesSensor(hass, id) {
+  const attrs = hass.states?.[id]?.attributes;
+  const platform = hass.entities?.[id]?.platform;
+  return id.startsWith("sensor.") && (!platform || platform === FP_DOMAIN) &&
+    Array.isArray(attrs?.zones) && attrs.max_zones != null;
+}
+
+export function suggestedZones(hass, selected) {
+  if (!hass) return null;
+  if (selected && zonesSensor(hass, selected)) return selected;
+  const entry = hass.entities?.[selected];
+  if (selected && (entry?.platform !== FP_DOMAIN || !entry.device_id)) return null;
+  const ids = selected ? deviceEntities(hass.entities, entry.device_id) : Object.keys(hass.states || {});
+  const matches = ids.filter(id => zonesSensor(hass, id));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function zoneSuggestion(hass, id) {
+  const entity = suggestedZones(hass, id);
+  return entity ? { config: {type:"custom:aqara-fp400-zone-card", entity} } : null;
+}
+
+const relatedRoles = {
+  regions: ["sensor", a => !!a.regions && typeof a.regions === "object"],
+  targets: ["sensor", a => Array.isArray(a.targets)],
+  install_mode: ["select", a => a.options?.includes("top_mount") && a.options.includes("side_mount")],
+  side_install: ["select", a => a.options?.includes("left_corner") && a.options.includes("right_corner")],
+  coordinate_reverse: ["select", a => ["enabled","disabled","auto"].every(v => a.options?.includes(v))],
+  install_height: ["number", a => a.device_class === "distance" || a.unit_of_measurement === "mm"],
+};
+
+// Cache only registry membership. State attributes may appear after reconnecting.
+const devicesByRegistry = new WeakMap();
+function deviceEntities(registry, device) {
+  if (!device || !registry) return [];
+  let devices = devicesByRegistry.get(registry);
+  if (!devices) {
+    devices = new Map();
+    for (const [id, entry] of Object.entries(registry)) {
+      if (!entry?.device_id || (entry.platform && entry.platform !== FP_DOMAIN)) continue;
+      if (!devices.has(entry.device_id)) devices.set(entry.device_id, []);
+      devices.get(entry.device_id).push(id);
+    }
+    devicesByRegistry.set(registry, devices);
+  }
+  return devices.get(device) || [];
+}
+
+export function relatedEntity(hass, config, role) {
+  const registry = hass?.entities;
+  const states = hass?.states || {};
+  const device = registry?.[config.entity]?.device_id;
+  const [domain, matches] = relatedRoles[role];
+  const explicit = config[role + "_entity"];
+  const compatible = id => {
+    const e = registry?.[id];
+    return typeof id === "string" && id.startsWith(domain + ".") && (!e?.platform || e.platform === FP_DOMAIN) &&
+      (!device || !e?.device_id || e.device_id === device);
+  };
+  if (explicit) return compatible(explicit) ? explicit : null;
+  const candidates = deviceEntities(registry, device).filter(id =>
+    id.startsWith(domain + ".") && matches(states[id]?.attributes || {}));
+  if (candidates.length) return candidates.length === 1 ? candidates[0] : null;
+
+  // Older registries and unavailable entities may lack attributes.
+  if (!config.entity.endsWith("_zones")) return null;
+  const base = config.entity.slice("sensor.".length, -"_zones".length);
+  const suffixes = role === "side_install" ? ["side_install_position","side_install"] :
+    [role === "targets" ? "tracked_people" : role];
+  return suffixes.map(s => domain + "." + base + "_" + s)
+    .find(id => states[id] && compatible(id)) || null;
+}
+
+export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   _walkSetup() {
-    const base = this._config.entity.split(".")[1].replace(/_zones$/, "");
-    const read = (domain, name) => this._hass.states[domain + "." + base + "_" + name]?.state;
-    const mode = read("select", "install_mode");
+    const read = role => this._hass.states[relatedEntity(this._hass, this._config, role)]?.state;
+    const mode = read("install_mode");
     const mount = mode === "top_mount" ? "ceiling" :
-      mode === "side_mount" ? read("select", "side_install_position") || read("select", "side_install") : null;
-    const height = Number(read("number", "install_height"));
-    const reverse = read("select", "coordinate_reverse");
+      mode === "side_mount" ? read("side_install") : null;
+    const height = Number(read("install_height"));
+    const reverse = read("coordinate_reverse");
     const device = this._deviceId();
     if (!device || device !== this._hass.entities?.[this._targetsEntity()]?.device_id ||
       !WALK_MOUNTS.includes(mount) || mount !== this._mount() || !(height > 0) ||
@@ -834,9 +916,14 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
 
-  static getStubConfig(hass) {
-    const entity = Object.keys(hass.states).find((id) => id.startsWith("sensor.") && id.endsWith("_zones"));
-    return { entity: entity || "sensor.aqara_spatial_multi_sensor_fp400_zones" };
+  static getStubConfig(hass, entities, fallback) {
+    for (const ids of [entities, fallback]) {
+      const choices = new Set((ids || []).map(id => suggestedZones(hass, id)).filter(Boolean));
+      if (choices.size === 1) return { entity: [...choices][0] };
+      if (choices.size > 1 || ids?.some(id => hass?.entities?.[id]?.platform === FP_DOMAIN))
+        return { entity: "sensor.select_fp400_zones" };
+    }
+    return { entity: suggestedZones(hass) || "sensor.select_fp400_zones" };
   }
 
   setConfig(config) {
@@ -1238,12 +1325,10 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   // mode (top mount = ceiling) and side-install setting
   _mount() {
     if (this._config.mount) return this._config.mount;
-    // The selects' entity IDs follow their translated names ("Install mode", "Side install
-    // position"); the shorter "_side_install" is kept for setups that renamed it.
-    const base = this._config.entity.replace(/^sensor\./, "select.").replace(/_zones$/, "");
     const states = this._hass?.states || {};
-    if (states[base + "_install_mode"]?.state === "top_mount") return "ceiling";
-    const state = (states[base + "_side_install_position"] || states[base + "_side_install"])?.state;
+    const read = role => states[relatedEntity(this._hass, this._config, role)]?.state;
+    if (read("install_mode") === "top_mount") return "ceiling";
+    const state = read("side_install");
     return state === "left_corner" || state === "right_corner" ? state : "wall";
   }
 
@@ -1301,16 +1386,42 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   // ---------------------------------------------------------------- state (regions)
 
   _regionsEntity() {
-    return this._config.regions_entity || this._config.entity.replace(/_zones$/, "_regions");
+    return relatedEntity(this._hass, this._config, "regions");
+  }
+
+  // A missing region cannot be treated as an empty mask. Device writes replace the whole layer.
+  _regionSource(key) {
+    const id = this._regionsEntity();
+    const device = this._deviceId();
+    const state = this._hass?.states[id];
+    const attrs = state?.attributes;
+    const raw = attrs?.regions?.[key];
+    if (!id || !device || this._hass.connected === false ||
+        this._hass.entities?.[id]?.device_id !== device ||
+        state?.state == null || ["", "unknown", "unavailable"].includes(state.state) ||
+        !Array.isArray(raw) || (key === "monitoring" && !raw.length) ||
+        (attrs.grid_rows != null && attrs.grid_rows !== ROWS) ||
+        (attrs.grid_cols != null && attrs.grid_cols !== COLS)) return null;
+    const cells = new Set();
+    for (const pair of raw) {
+      if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(Number.isInteger)) return null;
+      const [r, c] = pair;
+      if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return null;
+      cells.add(r * COLS + c);
+    }
+    return {id, device, cells, pending: !!attrs.pending?.[key], error: !!attrs.error?.[key]};
+  }
+
+  _canEditRegion(key) {
+    const src = this._regionSource(key);
+    if (!src || src.pending || src.error) return false;
+    const original = this._regionEdit?.key === key && this._regionEdit.original;
+    return !original || (original.id === src.id && original.device === src.device &&
+      original.cells.size === src.cells.size && [...src.cells].every(i => original.cells.has(i)));
   }
 
   _entityRegions() {
-    const attrs = this._hass?.states[this._regionsEntity()]?.attributes?.regions || {};
-    const out = {};
-    for (const key of REGION_KEYS) {
-      out[key] = new Set((attrs[key] || []).map(([r, c]) => r * COLS + c));
-    }
-    return out;
+    return Object.fromEntries(REGION_KEYS.map(key => [key, this._regionSource(key)?.cells || new Set()]));
   }
 
   // cells of every region, with the one being edited overridden
@@ -1321,14 +1432,16 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   _startRegionEdit(key) {
+    if (this._saving || !this._canEditRegion(key)) return null;
     if (!this._regionEdit || this._regionEdit.key !== key) {
-      this._regionEdit = { key, cells: new Set(this._entityRegions()[key]) };
+      const original = this._regionSource(key);
+      this._regionEdit = { key, original, cells: new Set(original.cells) };
     }
     return this._regionEdit.cells;
   }
 
   _targetsEntity() {
-    return this._config.targets_entity || this._config.entity.replace(/_zones$/, "_tracked_people");
+    return relatedEntity(this._hass, this._config, "targets");
   }
 
   _deviceId() {
@@ -1486,6 +1599,7 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
       [...this._soft()].map(([id, z]) => (this._pointerDown ? [id, z.name] : [id, z.name, z.off_delay, z.targets, z.x0, z.y0, z.x1, z.y1])),
       [...zones].map(([id, z]) => [id, z.cells.size, z.proximity, z.name]),
       REGION_KEYS.map((k) => regions[k].size),
+      REGION_KEYS.includes(this._mode) && this._canEditRegion(this._mode),
       state?.attributes?.max_zones,
       this._learning(state).active,
       this._lang(),
@@ -1532,6 +1646,9 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
     if (this._saving) {
       text = this._t("sync.saving");
       cls = "busy";
+    } else if (REGION_KEYS.includes(this._mode) && !this._canEditRegion(this._mode)) {
+      text = this._t("region.locked");
+      cls = "bad";
     } else if (dirty) {
       text = this._t("sync.unsaved");
       cls = "dirty";
@@ -1762,9 +1879,11 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
     const inverted = key === "monitoring";
     clear.textContent = inverted ? this._t("full_range") : this._t("clear");
     clear.title = inverted ? this._t("full_range.help") : this._t("clear.help");
-    clear.disabled = this._saving || (inverted ? count === ROWS * COLS : count === 0);
+    const blocked = !this._canEditRegion(key);
+    clear.disabled = blocked || this._saving || (inverted ? count === ROWS * COLS : count === 0);
     clear.addEventListener("click", () => {
       const cells = this._startRegionEdit(key);
+      if (!cells) return;
       cells.clear();
       if (inverted) for (let i = 0; i < ROWS * COLS; i++) cells.add(i);
       this._render();
@@ -1772,10 +1891,11 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
     panel.appendChild(clear);
 
     const dirty = !!(this._regionEdit && this._regionEdit.key === key);
-    this._actionButtons(this._t("hint.region"), dirty, () => { this._regionEdit = null; this._box = null; this._render(); }, () => this._saveRegion());
+    this._actionButtons(this._t("hint.region"), dirty, () => { this._regionEdit = null; this._box = null; this._render(); }, () => this._saveRegion(),
+      blocked ? this._t("region.blocked") : null, blocked);
   }
 
-  _actionButtons(hint, dirty, onRevert, onSave, warning = null) {
+  _actionButtons(hint, dirty, onRevert, onSave, warning = null, blocked = false) {
     const footer = this.shadowRoot.querySelector(".footer");
     footer.classList.toggle("dirty", dirty);
     footer.classList.toggle("warn", !!warning);
@@ -1791,8 +1911,8 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
     actions.appendChild(revert);
 
     const save = document.createElement("button");
-    save.textContent = this._saving ? this._t("saving") : warning ? this._t("save_anyway") : this._t("save");
-    save.disabled = !dirty || this._saving;
+    save.textContent = this._saving ? this._t("saving") : warning && !blocked ? this._t("save_anyway") : this._t("save");
+    save.disabled = blocked || !dirty || this._saving;
     save.addEventListener("click", onSave);
     actions.appendChild(save);
   }
@@ -2119,6 +2239,7 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
 
   _paintRegion(index, down) {
     const cells = this._startRegionEdit(this._mode);
+    if (!cells) return;
     if (down) this._paintValue = !cells.has(index);
     if (this._paintValue) cells.add(index);
     else cells.delete(index);
@@ -2175,7 +2296,11 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
 
   async _saveRegion() {
     const key = this._mode;
-    const cells = this._cellsToRowCol(this._regions()[key]);
+    if (this._saving || this._walk || !this._regionEdit || this._regionEdit.key !== key || !this._canEditRegion(key)) {
+      this._render();
+      return;
+    }
+    const cells = this._cellsToRowCol(this._regionEdit.cells);
     if (await this._runService("set_region", { region: key, cells })) this._savedEdit("_regionEdit");
   }
 
@@ -2194,5 +2319,6 @@ if (typeof window !== "undefined" && window.customElements && !customElements.ge
     name: "Aqara FP400 zone card",
     description: "Paint detection zones and regions and watch tracked people on the FP400 grid.",
     preview: false,
+    getEntitySuggestion: zoneSuggestion,
   });
 }
