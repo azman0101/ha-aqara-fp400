@@ -3,6 +3,13 @@
 Releases of the azman0101 fork. Earlier versions are
 [RAR/ha-aqara-fp400](https://github.com/RAR/ha-aqara-fp400) releases.
 
+## 1.3.8
+
+- Walk & Map now previews the monitoring perimeter after a walk. Compare multiple laps, choose a 0, 25 or 50 cm margin, and resolve disputed cells locally.
+- Short tracking gaps and small overshoots at the start point are tolerated within documented limits. The card still asks before discarding an exported walk.
+- Try the standalone offline viewer and three synthetic walks in [the review kit](docs/walk-map/README.md).
+- Preview only. No perimeter is written to the radar. Ceiling mounts remain capture-only. Physical corner calibration is still required before step 3.
+
 ## 1.3.7
 
 - Keep the existing aqara_fp400 domain, entity registrations and services.
