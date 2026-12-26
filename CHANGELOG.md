@@ -3,6 +3,13 @@
 Releases of the azman0101 fork. Earlier versions are
 [RAR/ha-aqara-fp400](https://github.com/RAR/ha-aqara-fp400) releases.
 
+## 1.3.9
+
+- The Home Assistant card picker can suggest the zone card for the selected FP400. Renamed or translated sensors and installation controls are discovered on the same device.
+- Region editing is read-only if the card cannot verify the source mask. Missing, ambiguous or mismatched sensors no longer seed empty edits. If the reported mask changes while you draw, discard the draft and check the new mask before retrying.
+- The standalone Walk & Map viewer has been regenerated. Perimeter proposals remain local previews. Physical corner calibration is still required before device application.
+- Added Hassfest and HACS checks and weekly GitHub Actions dependency updates.
+
 ## 1.3.8
 
 - Walk & Map now previews the monitoring perimeter after a walk. Compare multiple laps, choose a 0, 25 or 50 cm margin, and resolve disputed cells locally.
