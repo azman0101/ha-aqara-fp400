@@ -1,0 +1,39 @@
+name: Integration validation
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  hassfest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Equivalent to home-assistant/actions/hassfest, with its image pinned.
+      - name: Validate integration
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/github/workspace:ro" \
+            ghcr.io/home-assistant/hassfest@sha256:26397c976eabb4f614cb11359c84afab05eb17c53b633a0ef4a891e00c5fdc94
+
+  hacs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # HACS fetches the PR ref through the API. No checkout or write access required.
+      - name: Validate custom repository
+        uses: docker://ghcr.io/hacs/action@sha256:cd00fe11ceb74bd469c8511c32d37020c6bb42542d42d37a75be0878c28912a1
+        env:
+          INPUT_CATEGORY: integration
+          INPUT_COMMENT: "false"
+          INPUT_GITHUB_TOKEN: ${{ github.token }}
+          # Only catalogue prerequisites are excluded for this custom fork.
+          INPUT_IGNORE: "issues topics"
