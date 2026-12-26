@@ -35,5 +35,3 @@ jobs:
           INPUT_CATEGORY: integration
           INPUT_COMMENT: "false"
           INPUT_GITHUB_TOKEN: ${{ github.token }}
-          # Only catalogue prerequisites are excluded for this custom fork.
-          INPUT_IGNORE: "issues topics"
