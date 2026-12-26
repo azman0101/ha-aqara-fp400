@@ -1,0 +1,9 @@
+# Keeps the GitHub Actions used by the validation workflow up to date. The integration itself has no
+# Python requirements of its own (the Matter client comes from Home Assistant) and the card has no npm
+# dependencies, so there is nothing else for Dependabot to track.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
