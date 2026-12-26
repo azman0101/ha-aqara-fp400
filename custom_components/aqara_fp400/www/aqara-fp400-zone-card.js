@@ -63,7 +63,10 @@ const STRINGS = {
     "walk.finish": "Terminer le tour", "walk.lap": "Ajouter un tour", "walk.discard": "Supprimer le dernier tour",
     "walk.export": "Exporter le JSON privé", "walk.restart": "Recommencer", "walk.cancel": "Fermer",
     "walk.confirm": "Abandonner ces observations ?", "walk.recording": "Enregistrement en cours",
-    "walk.guide": "Marchez seul le long des murs et revenez au départ. Gardez cette vue ouverte. Parcours privé en mémoire. Orange pour les reprises, rouge pour les rejets. Aucun réglage du radar ne sera modifié.",
+    "walk.guide": "Longez les murs, seul, et revenez au départ. Gardez cette page ouverte.",
+    "walk.step1": "Marcher", "walk.step2": "Relier", "walk.step3": "Vérifier", "walk.more": "Détails et options",
+    "walk.leave": "Abandonner ce tracé ? La marche enregistrée est conservée.",
+    "walk.info": "Marchez seul le long des murs et revenez au départ. Gardez cette vue ouverte. Parcours privé en mémoire. Orange pour les reprises, rouge pour les rejets. Aucun réglage du radar ne sera modifié.",
     "walk.restricted": "Vérifiez la zone surveillée. Certaines surfaces peuvent être invisibles.",
     "walk.stats": "Tour {lap} · {seconds} s · {n} positions · {rejected} rejets · Segments {segments} · Cible {id} · {rate} Hz",
     "walk.live": "Activez le suivi en direct.", "walk.learn": "Attendez la fin de l’apprentissage du fond.",
@@ -83,7 +86,10 @@ const STRINGS = {
     "walk.finish": "Finish lap", "walk.lap": "Add lap", "walk.discard": "Delete last lap",
     "walk.export": "Export private JSON", "walk.restart": "Restart", "walk.cancel": "Close",
     "walk.confirm": "Discard these observations?", "walk.recording": "Recording",
-    "walk.guide": "Walk alone along the walls and return to the start. Keep this view open. Traces are private and held in memory. Orange marks new segments, red marks rejected points. No radar changes.",
+    "walk.guide": "Follow the walls, alone, and return to your start. Keep this page open.",
+    "walk.step1": "Walk", "walk.step2": "Link", "walk.step3": "Check", "walk.more": "Details and options",
+    "walk.leave": "Discard this draft? The recorded walk is kept.",
+    "walk.info": "Walk alone along the walls and return to the start. Keep this view open. Traces are private and held in memory. Orange marks new segments, red marks rejected points. No radar changes.",
     "walk.restricted": "Check the monitoring mask. Some areas may be invisible.",
     "walk.stats": "Lap {lap} · {seconds}s · {n} accepted · {rejected} rejected · Segments {segments} · Target {id} · {rate} Hz",
     "walk.live": "Enable live tracking first.", "walk.learn": "Wait for background learning to finish.",
@@ -805,18 +811,21 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   _repairWalk(box, w, line, tr, errors, preview) {
     const plan = this._plan;
     const redraw = () => { box.replaceChildren(); this._previewWalk(box,w); };
-    const action = (label, fn) => {
+    const actions = document.createElement("div");
+    actions.className = "buttons";
+    const action = (label, fn, cls = "quiet") => {
       const button = document.createElement("button");
       button.textContent = label;
+      button.className = cls;
       button.onclick = () => {
         if (plan.changes.size && !confirm(this._t("walk.confirm"))) return;
         fn();
         redraw();
       };
-      box.appendChild(button);
+      actions.appendChild(button);
     };
-    const draft = plan.draft;
-    if (!draft) {
+    if (!plan.draft) {
+      const fixable = [];
       const byLap = new Map();
       for (const s of w.samples) {
         if (!byLap.has(s.lap)) byLap.set(s.lap, []);
@@ -833,24 +842,30 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
         }
         const parts = walkFragments({mount:w.mount, samples:byLap.get(lap)}, lap);
         if (!parts.length) continue;
-        action(tr("Compléter les angles morts du tour ", "Fill blind spots on lap ") + lap,
-          () => { plan.draft = {parts, lap, links:[], pending:[]}; });
+        fixable.push({parts, lap, links:[], pending:[]});
       }
-      return;
+      // A single usable lap opens directly, unless the user has just left it.
+      if (fixable.length === 1 && !plan.left) plan.draft = fixable[0];
+      else {
+        for (const d of fixable) action(tr("Compléter les angles morts du tour ", "Fill blind spots on lap ") + d.lap,
+          () => { plan.draft = d; }, "primary");
+        box.appendChild(actions);
+        return;
+      }
     }
+    const draft = plan.draft;
     const {parts,lap,links,pending} = draft;
     const active = links.length;
     const needed = linksNeeded(parts);
     const done = active >= needed;
     const next = i => parts[(i+1) % parts.length][0];
-    line("#" + lap + tr(" · Tracé manuel local, exclu du vote et de l’export.",
-      " · Local manual draft, excluded from voting and export."));
-    if (!done) line((active+1) + "/" + needed + (active === parts.length-1 ? tr(" · Retour au départ"," · Back to the start") : "") + tr(
-      " · Vert mesuré, orange non observé. Vérifiez que les deux points sont bien vous. Touchez chaque virage dans l’ordre depuis A, ou validez le trait direct vers B.",
-      " · Green measured, orange unobserved. Check both endpoints are yours. Tap bends in order from A or confirm the straight line to B."));
+    const result = done ? manualContour(parts, links, plan.margin) : null;
+    if (!done) line(tr("Raccord ","Link ") + (active+1) + "/" + needed + (active === parts.length-1 ? tr(" · Retour au départ"," · Back to the start") : "") + tr(
+      ". En vert, vos positions mesurées. Reliez A à B : touchez les angles à contourner dans l’ordre, ou gardez le trait droit.",
+      ". Green shows your measured positions. Link A to B: tap the corners to go around in order, or keep the straight line."));
     const svg = this._el("svg",{viewBox:"0 0 16 20"});
     svg.style.cssText = "height:auto;max-width:400px;background:#eef3f8;touch-action:manipulation";
-    box.appendChild(svg);
+    if (!done || result.error) box.appendChild(svg);
     const flip = y => this._top ? y : 20-y;
     const draw = (points,stroke,dash="none") => {
       const coords = points.map(([x,y]) => [x,flip(y)].join(",")).join(" ");
@@ -878,24 +893,43 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
         pending.push([Math.round(pos.x*2)/2, Math.round(flip(pos.y)*2)/2]);
         redraw();
       };
-      action(tr("Valider ce raccord","Confirm link"), () => { links.push(pending); draft.pending = []; });
+      const left = needed - active;
+      if (left > 1) action(tr("Tout relier en ligne droite","Link everything straight") + " (" + left + ")", () => {
+        draft.bulk = active;
+        draft.held = pending;
+        links.push(pending, ...Array.from({length:left-1}, () => []));
+        draft.pending = [];
+      }, "primary");
+      action(tr("Valider ce raccord","Confirm link"), () => { links.push(pending); draft.pending = []; }, left > 1 ? "quiet" : "primary");
     }
     if (pending.length || links.length) action(tr("Annuler la dernière étape","Undo last step"), () => {
-      if (pending.length) pending.pop();
+      if (draft.bulk !== undefined) {
+        links.length = draft.bulk;
+        draft.pending = draft.held;
+        delete draft.bulk;
+      }
+      else if (pending.length) pending.pop();
       else draft.pending = links.pop();
       plan.changes.clear();
     });
-    action(tr("Quitter le tracé manuel","Leave manual draft"), () => { delete plan.draft; plan.changes.clear(); });
-    if (!done) return;
-    const result = manualContour(parts, links, plan.margin);
+    action(tr("Quitter le tracé manuel","Leave manual draft"), () => {
+      if ((links.length || pending.length) && !confirm(this._t("walk.leave"))) return;
+      delete plan.draft;
+      plan.left = true;
+      plan.changes.clear();
+    });
+    if (!done) { box.appendChild(actions); return; }
     if (result.error) {
       line(tr("Tracé refusé : ","Path rejected: ") + errors[result.error] +
         tr(". Annulez la dernière étape pour le corriger.",". Undo the last step to fix it.")).style.fontWeight = "bold";
+      box.appendChild(actions);
       return;
     }
-    line(tr("Circuit fermé. Périmètre proposé ci-dessous, rien n’est écrit dans le capteur.",
-      "Loop closed. Proposed perimeter below, nothing is written to the sensor.") +
+    this._walkStep(3);
+    line(tr("Circuit fermé. Vérifiez que la forme correspond à votre pièce. Rien n’est écrit dans le capteur.",
+      "Loop closed. Check that the shape matches your room. Nothing is written to the sensor.") +
       (result.crossed ? tr(" Le tracé se recoupe : son contour extérieur est utilisé."," The path crosses itself: its outer outline is used.") : "")).style.fontWeight = "bold";
+    result.actions = actions; // shown below the grid
     return result;
   }
 
@@ -919,18 +953,24 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
     const errors = fr
       ? {gap:"rupture de suivi", short:"moins de 10 s", open:"retour trop éloigné", flat:"surface insuffisante", cross:"croisement"}
       : {gap:"tracking gap", short:"under 10 s", open:"open loop", flat:"insufficient area", cross:"crossing"};
-    line(tr("Aperçu local · repère à vérifier · aucune écriture","Local preview · verify axes · no device changes")).style.fontWeight = "bold";
     if (mismatches) line(tr("Écarts de projection à examiner · ", "Check cell mismatches · ") + mismatches);
-    line(preview.results.map(r => "#" + r.lap + " " + (errors[r.error] || "OK")).join(" · "));
-    if (!preview.count) {
+    const summary = () => line(preview.results.map(r => "#" + r.lap + " " + (errors[r.error] || "OK")).join(" · "));
+    this._walkStep(preview.count ? 3 : 2);
+    if (preview.count) {
+      summary();
+      line(tr("Vérifiez que la forme correspond à votre pièce. Rien n’est écrit dans le capteur.",
+        "Check that the shape matches your room. Nothing is written to the sensor.")).style.fontWeight = "bold";
+    } else {
       const manual = this._repairWalk(box,w,line,tr,errors,preview);
       if (!manual) {
+        if (!plan.draft) summary();
         if (!plan.draft) line(tr("Sinon, refaites un tour complet sans interruption.", "Alternatively, record a continuous lap."));
         return;
       }
       preview.cells = manual.cells;
       preview.results = [manual];
     }
+    line(tr("Marge autour du tracé","Margin around the path"));
     const bar = document.createElement("div");
     bar.className = "buttons";
     box.appendChild(bar);
@@ -948,8 +988,10 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
       };
       bar.appendChild(button);
     }
-    line(tr("Bleu inclus · gris exclu · orange désaccord · ? égalité. Touchez pour inclure ou exclure.",
-      "Blue included · grey excluded · orange disagreement · ? tie. Tap to include or exclude."));
+    line(tr("En bleu, la zone proposée. Touchez une case pour l’ajouter ou la retirer.",
+      "Blue shows the proposed area. Tap a cell to add or remove it.") + (preview.disputed.size ?
+      tr(" Hachures orange : les tours ne sont pas d’accord. « ? » : à vous de choisir.",
+        " Orange stripes: the laps disagree. “?”: your choice.") : ""));
     const board = document.createElement("div");
     board.className = "proposal";
     box.appendChild(board);
@@ -984,8 +1026,8 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
       }).map(([id]) => id);
       stats.textContent = [
         cells.size + tr(" cases"," cells"),
-        ties + tr(" à trancher"," unresolved"),
-        known ? "+" + (cells.size-current.size+removed) + " / −" + removed : tr("Surveillance inconnue","Unknown monitoring"),
+        ties && ties + tr(" à trancher"," unresolved"),
+        known ? tr("Par rapport à la surveillance actuelle ","Compared with current monitoring ") + "+" + (cells.size-current.size+removed) + " / −" + removed : tr("Surveillance inconnue","Unknown monitoring"),
         holes && holes + tr(" cases enclavées"," enclosed empty cells"),
         hardware.length && tr("Zones hors périmètre ","Hardware outside ") + hardware.join(", "),
         soft.length && tr("Zones logicielles hors périmètre ","Software outside ") + soft.join(", "),
@@ -1019,6 +1061,21 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
     }
     board.appendChild(svg);
     compare();
+    if (preview.results[0]?.actions) box.appendChild(preview.results[0].actions);
+  }
+
+  // 1 walk, 2 link the gaps, 3 check the proposal
+  _walkStep(step) {
+    this.shadowRoot.querySelectorAll(".steps li").forEach((li,i) => {
+      li.textContent = this._t("walk.step" + (i+1));
+      if (i+1 === step) li.setAttribute("aria-current","step"); else li.removeAttribute("aria-current");
+    });
+  }
+
+  // Manual work that leaving would lose
+  _draftTouched() {
+    const d = this._plan?.draft;
+    return !!(d && (d.links.length || d.pending.length)) || !!this._plan?.changes.size;
   }
 
   _renderWalk(targetsState) {
@@ -1055,7 +1112,8 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
         });
       }
       const status = w.status === "recording" ? (w.awaitingUpdate ? "waiting" : samples.at(-1)?.reason || (samples.length ? "recording" : "waiting")) : w.status;
-      box.querySelector(".progress").textContent = t(status) + (status === "waiting" ? " · " + w.streak + "/3" : "");
+      box.querySelector(".progress").textContent = t(status) + (status === "waiting" ? " · " + w.streak + "/3" :
+        status === "recording" ? " · " + Math.floor((samples.at(-1)?.ms ?? 0)/1000) + " s" : "");
     } else {
       this._walkLayer.querySelectorAll("path").forEach(p => p.removeAttribute("d"));
       box.querySelector(".stats").textContent = "";
@@ -1072,14 +1130,19 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
       return;
     }
     this._walkKey = key;
-    box.querySelector(".guide").textContent = t("guide") +
-      (setup ? " · " + t(setup.mount) + " · " + this._fmtDist(setup.height / 10).replaceAll(" ", " ") : "") +
-      (restricted ? " " + t("restricted") : "");
-    const controls = box.querySelector(".buttons");
+    const reviewing = w?.status === "finished" && w.mount !== "ceiling" && !!setup;
+    root.querySelector("ha-card").classList.toggle("reviewing", reviewing);
+    this._walkStep(1);
+    box.querySelector("summary").textContent = t("more");
+    box.querySelector(".guide").textContent = reviewing ? "" : t("guide") + (restricted ? " " + t("restricted") : "");
+    box.querySelector(".info").textContent = t("info") +
+      (setup ? " · " + t(setup.mount) + " · " + this._fmtDist(setup.height / 10).replaceAll(" ", " ") : "");
+    const controls = box.querySelector(".main"), options = box.querySelector(".options");
     controls.replaceChildren();
+    options.replaceChildren();
     const preview = box.querySelector(".preview");
     preview.replaceChildren();
-    if (w?.status === "finished" && w.mount !== "ceiling" && setup) this._previewWalk(preview, w);
+    if (reviewing) this._previewWalk(preview, w);
     const add = (name, action, disabled = false) => {
       const button = document.createElement("button");
       button.textContent = t(name);
@@ -1087,13 +1150,15 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
       button.disabled = disabled;
       button.onclick = () => {
         if (this._plan && ["lap","discard","restart","cancel"].includes(name)) {
-          if (name === "lap" && (this._plan.draft || this._plan.changes.size) && !confirm(t("confirm"))) return;
+          if (name === "lap" && this._draftTouched() && !confirm(t("confirm"))) return;
           if (name === "lap") this._plan = null;
         }
         action();
         this._render();
       };
-      controls.appendChild(button);
+      if (["start","resume","finish"].includes(name)) button.className = "primary";
+      if (["pause","restart","cancel"].includes(name)) button.className = "quiet";
+      (["lap","discard","export"].includes(name) ? options : controls).appendChild(button);
       return button;
     };
     if (!w) {
@@ -1117,10 +1182,10 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
       if (w.lap > 1) add("discard", () => { if (confirm(t("confirm"))) { this._plan = null; w.discardLap(); } });
       add("export", () => this._exportWalk(), !w.samples.length);
       add("restart", () => {
-        if ((!w.dirty && !this._plan?.draft && !this._plan?.changes.size) || confirm(t("confirm"))) { this._endWalk(); this._beginWalk(); }
+        if ((!w.dirty && !this._draftTouched()) || confirm(t("confirm"))) { this._endWalk(); this._beginWalk(); }
       }, !!blocked);
     }
-    add("cancel", () => { if ((!w.dirty && !this._plan?.draft && !this._plan?.changes.size) || confirm(t("confirm"))) this._endWalk(); });
+    add("cancel", () => { if ((!w.dirty && !this._draftTouched()) || confirm(t("confirm"))) this._endWalk(); });
   }
 
 
@@ -1292,8 +1357,18 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
         .walk .guide { color:var(--secondary-text-color); font-size:.94em; }
         .walk .stats:not(:empty) { font-variant-numeric:tabular-nums; background:var(--secondary-background-color); padding:8px 12px; margin:8px 0; border-radius:8px; }
         .walk button[data-action="cancel"] { background:var(--secondary-background-color); color:var(--primary-text-color); }
+        .reviewing .grid { display:none; }
+        .steps { display:flex; gap:6px; list-style:none; margin:0 0 10px; padding:0; counter-reset:step; }
+        .steps li { flex:1; counter-increment:step; padding:6px 4px; text-align:center; border-bottom:3px solid var(--divider-color,#ccc); color:var(--secondary-text-color); }
+        .steps li::before { content:counter(step) ". "; }
+        .steps li[aria-current] { border-color:var(--primary-color,#19567d); color:var(--primary-text-color); font-weight:600; }
+        .walk details { margin-top:12px; }
+        .walk summary { cursor:pointer; min-height:32px; color:var(--secondary-text-color); }
+        .walk .info { color:var(--secondary-text-color); font-size:.94em; }
+        .walk .buttons button.quiet, .walk .options button { background:var(--secondary-background-color,#e6ebf0); color:var(--primary-text-color,#17324b); }
+        .walk .buttons button.primary { flex:1 1 100%; font-weight:600; }
         .walk .buttons { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
-        .walk .buttons button { min-height:44px; white-space:normal; }
+        .walk .buttons button { min-height:44px; white-space:normal; background:var(--primary-color,#19567d); }
         .preview { max-width:480px; margin:auto; }
         .preview .buttons button { background:var(--primary-color,#19567d); }
         .preview .buttons button:disabled { background:#12664b; color:white; opacity:1; }
@@ -1315,9 +1390,12 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
         <div class="layers"></div>
         <div class="grid"><svg></svg></div>
         <section class="walk" hidden>
-          <div class="guide"></div><div class="stats"></div>
-          <div class="progress" role="status"></div><div class="buttons"></div>
+          <ol class="steps"><li></li><li></li><li></li></ol>
+          <div class="guide"></div>
+          <div class="progress" role="status"></div>
           <div class="preview"></div>
+          <div class="buttons main"></div>
+          <details><summary></summary><div class="info"></div><div class="stats"></div><div class="buttons options"></div></details>
         </section>
         <div class="tools"></div>
         <div class="panel"></div>

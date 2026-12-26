@@ -154,6 +154,7 @@ def exercise(browser, url, width):
     page.evaluate("for(let i=20;i<=23;i++) emit(i)")
     assert page.locator(".line").get_attribute("d").count("M") == 3
     tap("finish")
+    page.locator(".walk summary").tap()
     with page.expect_download() as download:
         tap("export")
     trace = download.value.path().read_bytes()
@@ -217,16 +218,25 @@ def exercise(browser, url, width):
       c._walk.status = "finished";
       c._render();
     }""")
-    page.get_by_text("Compléter les angles morts du tour 1").tap()
+    assert not page.locator(".grid").is_visible()
+    assert "Relier" in page.locator(".steps [aria-current]").inner_text()
+    page.get_by_text("Tout relier en ligne droite (2)").tap()
+    assert page.get_by_text("Circuit fermé").count() == 1
+    assert "Vérifier" in page.locator(".steps [aria-current]").inner_text()
+    page.get_by_text("Annuler la dernière étape").tap()  # undoes the whole batch
+    assert page.get_by_text("Raccord 1/2").count() == 1
     page.get_by_text("Valider ce raccord").tap()
+    page.get_by_text("Quitter le tracé manuel").tap()  # dismissed confirmation
     assert page.get_by_text("Retour au départ").count() == 1
     page.get_by_text("Valider ce raccord").tap()
     assert page.get_by_text("Circuit fermé").count() == 1
     assert page.get_by_text("se recoupe").count() == 1
     assert page.locator('.proposal [aria-pressed=true]').count() > 80
     assert page.evaluate("document.body.scrollWidth <= innerWidth && writes.length === 0")
-    if os.getenv("WALK_SCREENSHOT") and width == 1100:
-        page.locator(".preview").screenshot(path=os.environ["WALK_SCREENSHOT"])
+    if os.getenv("WALK_SCREENSHOT") and width == 390:
+        page.locator("ha-card").screenshot(path=os.environ["WALK_SCREENSHOT"])
+        page.get_by_text("Annuler la dernière étape").tap()
+        page.locator("ha-card").screenshot(path=os.environ["WALK_SCREENSHOT"].replace(".png", "-link.png"))
     page.goto(url)
     page.locator('input[type=file]').set_input_files(
         {"name": "synthetic.json", "mimeType": "application/json", "buffer": trace}

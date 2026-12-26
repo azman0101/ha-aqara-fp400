@@ -273,7 +273,7 @@ perimeter on a separate local grid. No mask is written and no background learnin
    new segments and red marks rejected in-grid positions. Corner and ceiling coordinates still need field validation.
 3. Confirm the target to resume after ambiguity, an ID change, a hidden tab or a disconnect.
    Finish the lap, then optionally add another. A changed mounting setup requires a new recording.
-4. Pause or finish and choose **Export private JSON**. Check your downloads before leaving.
+4. Pause or finish and open **Details and options**, then choose **Export private JSON**. Check your downloads before leaving.
    The recorder keeps up to 7,200 observations in memory. Navigation or unloading the card can discard them.
    A browser or mobile webview may suppress the exit warning or block blob downloads.
 
@@ -289,11 +289,12 @@ ID disappears. If two people cross, the radar can swap their IDs without notice.
 The previous segment stays in the same lap.
 Finish near the starting point. Export the private JSON before leaving the card.
 
-If no lap qualifies automatically, **Fill blind spots on lap** is available for a split
-wall or corner lap with at least 10 seconds between the first and last accepted positions.
+If no lap qualifies automatically, the linking step opens (or **Fill blind spots on lap**
+with several laps) for a wall or corner lap with at least 10 seconds between the first and last accepted positions.
 Only proceed if all segments belong to you. Green shows accepted sections. For each
 orange gap, tap any missing bends in order from A to B (25 cm snapping), then confirm.
-Confirm without adding bends only for a straight path. Undo lets you revise a link.
+Confirm without adding bends only for a straight path. **Link everything straight**
+confirms all remaining links at once, and one undo reverts them. Undo lets you revise a link.
 A loop that ends more than 75 cm from its start needs one more link back to the start. If the
 path crosses itself, its outer outline is used. This separate draft skips median smoothing
 to preserve bends, contributes no automatic votes and never changes the device or JSON.

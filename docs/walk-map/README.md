@@ -36,7 +36,7 @@ indicates a tie awaiting a decision. Tied cells are excluded from the count.
   lap carries one vote. Tap a question mark once to include, again to exclude.
   Either choice resolves one tie. The other 19 remain unresolved.
 - **Blind spot (synthetic-gap.json).** Expect no automatic proposal after four seconds
-  of missing positions followed by a new target ID. Select the manual repair action.
+  of missing positions followed by a new target ID. The linking step opens directly.
   Tap the missing bend 13 cells from the left and 8 down from the top. Undo, repeat
   and confirm. Expect 95 cells at 0 cm. Leaving the draft removes the proposal.
 - **Open walk.** The trace stays visible. Expect an open-loop warning and no

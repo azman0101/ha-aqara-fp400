@@ -3,6 +3,12 @@
 Releases of the azman0101 fork. Earlier versions are
 [RAR/ha-aqara-fp400](https://github.com/RAR/ha-aqara-fp400) releases.
 
+## 1.3.10b4 (pre-release)
+
+- Walk & Map is laid out in three steps: walk, link, check. One main action is shown at a time. Statistics, export and extra laps move to **Details and options**.
+- After an interrupted lap, the linking step opens directly. **Link everything straight** confirms all remaining links at once, and one undo reverts them.
+- Leaving a draft with confirmed links asks first. The recorded walk is kept. Nothing is written to the radar.
+
 ## 1.3.10b3 (pre-release)
 
 - Walk & Map follows the target you confirm and ignores other people and leftover tracks until its ID disappears. With several targets, choose yours by distance and movement.

@@ -35,10 +35,10 @@ def review(browser, width):
     assert cell.get_attribute("aria-pressed") == "false"
     assert page.locator('[aria-pressed=mixed]').count() == 19
     picker.set_input_files(KIT / "synthetic-open.json")
-    page.get_by_text("#1 open loop").wait_for()
+    page.get_by_text("Back to the start").wait_for()
     assert page.locator(".proposal").count() == 0
     picker.set_input_files(KIT / "synthetic-gap.json")
-    page.get_by_text("Fill blind spots on lap 1").click()
+    page.get_by_text("Link 1/1").wait_for()
     assert page.locator(".proposal").count() == 0
     svg = page.locator(".preview > svg")
     rect = svg.bounding_box()
@@ -49,7 +49,9 @@ def review(browser, width):
     page.get_by_text("Confirm link").click()
     page.locator('[data-margin="0"]').click()
     assert page.locator('.proposal [aria-pressed=true]').count() == 95
+    page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_text("Leave manual draft").click()
+    page.get_by_text("Fill blind spots on lap 1").wait_for()
     assert page.locator(".proposal").count() == 0
     assert not errors, errors
     page.close()
