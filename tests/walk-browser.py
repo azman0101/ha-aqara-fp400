@@ -140,15 +140,25 @@ def exercise(browser, url, width):
     assert "L" in page.locator(".line").get_attribute("d")
     assert page.evaluate("document.body.scrollWidth <= innerWidth")
     page.evaluate("emit(6,2)")
-    assert "Plusieurs" in page.locator(".progress").inner_text()
-    tap("resume")
+    assert "Plusieurs" not in page.locator(".progress").inner_text()  # confirmed target is followed
+    tap("pause")
+    follow = page.locator('[data-action="resume"]')
+    assert follow.count() == 2 and "Suivre" in follow.first.inner_text()
+    follow.first.tap()
     page.evaluate("for(let i=7;i<=10;i++) emit(i)")
     assert page.locator(".line").get_attribute("d").count("M") == 2
+    page.evaluate("emit(11,0)")
+    assert "Suivi perdu" in page.locator(".progress").inner_text()
+    assert page.locator('[data-action="resume"]').count() == 0
+    assert "trois" in page.locator(".progress").inner_text()
+    page.evaluate("for(let i=20;i<=23;i++) emit(i)")
+    assert page.locator(".line").get_attribute("d").count("M") == 3
     tap("finish")
+    page.locator(".walk summary").tap()
     with page.expect_download() as download:
         tap("export")
     trace = download.value.path().read_bytes()
-    assert len(json.loads(trace)["samples"]) == 10
+    assert len(json.loads(trace)["samples"]) == 15
     tap("lap")
     page.evaluate("moveSensor()")
     assert "Montage" in page.locator(".progress").inner_text()
@@ -182,8 +192,51 @@ def exercise(browser, url, width):
     page.locator('[data-margin="25"]').tap()
     assert cell.get_attribute("aria-pressed") == "false"
     assert page.evaluate("document.body.scrollWidth <= innerWidth && writes.length === 0")
-    if os.getenv("WALK_SCREENSHOT") and width == 1100:
-        page.locator(".preview").screenshot(path=os.environ["WALK_SCREENSHOT"])
+    # An unconfirmed second person pauses, then a choice keeps recording.
+    page.evaluate(MOCK)
+    page.locator(".layer").filter(has_text="Surveillance").tap()
+    tap("start")
+    page.evaluate("for(let i=1;i<=4;i++) emit(i)")
+    page.evaluate("emit(5,2)")
+    assert "Plusieurs" in page.locator(".progress").inner_text()
+    page.locator('[data-action="resume"]').first.tap()
+    page.evaluate("for(let i=6;i<=12;i++) emit(i,2)")
+    assert "Enregistrement" in page.locator(".progress").inner_text()
+    # A split walk that crosses itself and ends far from its start is closed by hand.
+    page.evaluate(MOCK)
+    page.evaluate("""() => {
+      const c = document.querySelector("aqara-fp400-zone-card");
+      c._mode = "monitoring";
+      c._beginWalk();
+      const points = [[3,2],[9,2],[9,3.5],[8,1],[8,2],[13,2],[13,12],[3,12]];
+      let i = 0;
+      for (let k=1; k<points.length; k++) for (let j=0; j<=12; j++) {
+        const [x,y] = points[k].map((v,d) => points[k-1][d]+(v-points[k-1][d])*j/12);
+        c._walk.observe(new Date(1700000010000+(i++*500)+(k>5 ? 9000 : 0)).toISOString(),
+          [{id:1,type:"person",x:(8-x)*50,y:y*50,row:Math.floor(y),col:Math.floor(x)}]);
+      }
+      c._walk.status = "finished";
+      c._render();
+    }""")
+    assert not page.locator(".grid").is_visible()
+    assert "Relier" in page.locator(".steps [aria-current]").inner_text()
+    page.get_by_text("Tout relier en ligne droite (2)").tap()
+    assert page.get_by_text("Circuit fermé").count() == 1
+    assert "Vérifier" in page.locator(".steps [aria-current]").inner_text()
+    page.get_by_text("Annuler la dernière étape").tap()  # undoes the whole batch
+    assert page.get_by_text("Raccord 1/2").count() == 1
+    page.get_by_text("Valider ce raccord").tap()
+    page.get_by_text("Quitter le tracé manuel").tap()  # dismissed confirmation
+    assert page.get_by_text("Retour au départ").count() == 1
+    page.get_by_text("Valider ce raccord").tap()
+    assert page.get_by_text("Circuit fermé").count() == 1
+    assert page.get_by_text("se recoupe").count() == 1
+    assert page.locator('.proposal [aria-pressed=true]').count() > 80
+    assert page.evaluate("document.body.scrollWidth <= innerWidth && writes.length === 0")
+    if os.getenv("WALK_SCREENSHOT") and width == 390:
+        page.locator("ha-card").screenshot(path=os.environ["WALK_SCREENSHOT"])
+        page.get_by_text("Annuler la dernière étape").tap()
+        page.locator("ha-card").screenshot(path=os.environ["WALK_SCREENSHOT"].replace(".png", "-link.png"))
     page.goto(url)
     page.locator('input[type=file]').set_input_files(
         {"name": "synthetic.json", "mimeType": "application/json", "buffer": trace}

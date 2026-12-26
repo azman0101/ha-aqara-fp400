@@ -3,6 +3,28 @@
 Releases of the azman0101 fork. Earlier versions are
 [RAR/ha-aqara-fp400](https://github.com/RAR/ha-aqara-fp400) releases.
 
+## 1.3.10b4 (pre-release)
+
+- Walk & Map is laid out in three steps: walk, link, check. One main action is shown at a time. Statistics, export and extra laps move to **Details and options**.
+- After an interrupted lap, the linking step opens directly. **Link everything straight** confirms all remaining links at once, and one undo reverts them.
+- Leaving a draft with confirmed links asks first. The recorded walk is kept. Nothing is written to the radar.
+
+## 1.3.10b3 (pre-release)
+
+- Walk & Map follows the target you confirm and ignores other people and leftover tracks until its ID disappears. With several targets, choose yours by distance and movement.
+- A manual draft no longer fails when the walk crosses itself: its outer outline is used. A loop that ends away from its start can be closed with one more link. The card states the result, or why the path was rejected.
+
+## 1.3.10b2 (pre-release)
+
+- Walk & Map no longer pauses again after each confirmation when the radar keeps the old, frozen track of a walker who left and came back. The new ID still needs one confirmation.
+- The resume button is hidden during tracking loss, when there is no target to confirm. Progress towards three stable observations is shown.
+
+## 1.3.10b1 (pre-release)
+
+- Walk & Map can resume after a tracking loss: earlier segments are kept and the card waits for fresh positions.
+- When no automatic lap qualifies, a separate local draft can link the segments of a split lap. Each link is confirmed by hand. Unobserved segments are drawn dashed.
+- Preview only: nothing is written to the radar. Physical verification is still outstanding.
+
 ## 1.3.9
 
 - The Home Assistant card picker can suggest the zone card for the selected FP400. Renamed or translated sensors and installation controls are discovered on the same device.

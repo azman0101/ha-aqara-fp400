@@ -273,16 +273,40 @@ perimeter on a separate local grid. No mask is written and no background learnin
    new segments and red marks rejected in-grid positions. Corner and ceiling coordinates still need field validation.
 3. Confirm the target to resume after ambiguity, an ID change, a hidden tab or a disconnect.
    Finish the lap, then optionally add another. A changed mounting setup requires a new recording.
-4. Pause or finish and choose **Export private JSON**. Check your downloads before leaving.
+4. Pause or finish and open **Details and options**, then choose **Export private JSON**. Check your downloads before leaving.
    The recorder keeps up to 7,200 observations in memory. Navigation or unloading the card can discard them.
    A browser or mobile webview may suppress the exit warning or block blob downloads.
+
+### Resuming after a blind spot
+
+Keep recording while out of sight. Return alone and wait for three fresh positions.
+If the radar assigns a different ID, choose **Confirm target and resume** once you are back.
+The old track can stay frozen for several seconds where you left. It is ignored if it has
+the exact last position recorded while you were alone and almost no radar points. If several
+targets remain, the card offers one button for each with its distance and whether it moves:
+choose yours. The confirmed target is then followed and other people are ignored until its
+ID disappears. If two people cross, the radar can swap their IDs without notice.
+The previous segment stays in the same lap.
+Finish near the starting point. Export the private JSON before leaving the card.
+
+If no lap qualifies automatically, the linking step opens (or **Fill blind spots on lap**
+with several laps) for a wall or corner lap with at least 10 seconds between the first and last accepted positions.
+Only proceed if all segments belong to you. Green shows accepted sections. For each
+orange gap, tap any missing bends in order from A to B (25 cm snapping), then confirm.
+Confirm without adding bends only for a straight path. **Link everything straight**
+confirms all remaining links at once, and one undo reverts them. Undo lets you revise a link.
+A loop that ends more than 75 cm from its start needs one more link back to the start. If the
+path crosses itself, its outer outline is used. This separate draft skips median smoothing
+to preserve bends, contributes no automatic votes and never changes the device or JSON.
+Leaving the draft discards manual work. Existing recordings can be reviewed offline.
+A drawn connector does not extend the physical field of view.
 
 ### Reviewing the proposal
 
 Wait for three samples at the start. Walk for at least 10 seconds, finish within
 75 cm of the start and stay within the grid. Within a lap, samples are filtered with a three-sample
 median. A short loss of tracking is bridged by a straight line if the two positions are no more than
-1.5 s and 1 m apart. A longer break excludes the lap. So do an ambiguity or a change of target
+1.5 s and 1 m apart. A longer break excludes the lap from automatic voting. So do an ambiguity or a change of target
 between two positions used for the contour, a crossing or an invalid loop. After the last accepted
 position they are ignored: a completed loop still counts if it passes every check on its own, and an
 open one stays open. If a second person arrives once you are back at the start, choose **Finish lap**
