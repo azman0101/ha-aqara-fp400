@@ -262,3 +262,57 @@ test("ambiguity and target changes only void a lap when a later position would b
     assert.equal(preview(between).results[0].error, "gap", reason);
   }
 });
+
+import {suggestedZones, relatedEntity} from "../custom_components/aqara_fp400/www/aqara-fp400-zone-card.js";
+
+function registry(entries) {
+  const states = {}, entities = {};
+  for (const [id, device_id, attributes, platform="aqara_fp400"] of entries) {
+    states[id] = {attributes};
+    entities[id] = {device_id, platform};
+  }
+  return {states, entities};
+}
+
+test("zone suggestions follow the selected FP400, even when translated", () => {
+  const zones = {zones:[],max_zones:8};
+  const h = registry([
+    ["sensor.unrelated_zones","X",zones,"other"],
+    ["sensor.one_zones","A",zones],
+    ["sensor.plan","B",zones],
+    ["sensor.positions","B",{targets:[]}],
+    ["switch.incomplete","C",{}],
+  ]);
+  assert.equal(suggestedZones(h),null);
+  assert.equal(suggestedZones(h,"sensor.unrelated_zones"),null);
+  assert.equal(suggestedZones(h,"sensor.positions"),"sensor.plan");
+  assert.equal(suggestedZones(h,"switch.incomplete"),null);
+  assert.equal(relatedEntity(h,{entity:"sensor.plan"},"targets"),"sensor.positions");
+  assert.equal(relatedEntity(h,{entity:"sensor.one_zones"},"targets"),null);
+});
+
+test("ambiguous roles require explicit same-device selection", () => {
+  const h = registry([
+    ["sensor.plan","A",{zones:[],max_zones:8}],
+    ["sensor.a","A",{targets:[]}], ["sensor.b","A",{targets:[]}],
+    ["sensor.c","B",{targets:[]}], ["number.a","A",{unit_of_measurement:"mm"}],
+  ]);
+  const config = {entity:"sensor.plan"};
+  assert.equal(relatedEntity(h,config,"targets"),null);
+  assert.equal(relatedEntity(h,{...config,targets_entity:"sensor.b"},"targets"),"sensor.b");
+  assert.equal(relatedEntity(h,{...config,targets_entity:"sensor.c"},"targets"),null);
+  assert.equal(relatedEntity(h,{...config,targets_entity:"number.a"},"targets"),null);
+  assert.equal(relatedEntity(h,config,"install_height"),"number.a");
+  assert.equal(relatedEntity(h,config,"regions"),null);
+});
+
+test("legacy names remain usable without attributes and never override a known mismatch", () => {
+  const h = registry([
+    ["sensor.a_zones","A",{}], ["sensor.a_regions","B",{}],
+    ["sensor.a_tracked_people","A",{}], ["select.a_side_install","A",{}],
+  ]);
+  const config = {entity:"sensor.a_zones"};
+  assert.equal(relatedEntity(h,config,"regions"),null);
+  assert.equal(relatedEntity(h,config,"targets"),"sensor.a_tracked_people");
+  assert.equal(relatedEntity(h,config,"side_install"),"select.a_side_install");
+});

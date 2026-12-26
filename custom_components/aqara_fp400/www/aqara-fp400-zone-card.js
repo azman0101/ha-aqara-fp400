@@ -558,15 +558,89 @@ export function walkPreview(data, margin = 25) {
   return {results, cells, disputed, ties, count:valid.length};
 }
 
+// Adapted from RAR/ha-aqara-fp400 ad596b3. Never choose an arbitrary device.
+const FP_DOMAIN = "aqara_fp400";
+function zonesSensor(hass, id) {
+  const attrs = hass.states?.[id]?.attributes;
+  const platform = hass.entities?.[id]?.platform;
+  return id.startsWith("sensor.") && (!platform || platform === FP_DOMAIN) &&
+    Array.isArray(attrs?.zones) && attrs.max_zones != null;
+}
+
+export function suggestedZones(hass, selected) {
+  if (!hass) return null;
+  if (selected && zonesSensor(hass, selected)) return selected;
+  const entry = hass.entities?.[selected];
+  if (selected && (entry?.platform !== FP_DOMAIN || !entry.device_id)) return null;
+  const ids = selected ? deviceEntities(hass.entities, entry.device_id) : Object.keys(hass.states || {});
+  const matches = ids.filter(id => zonesSensor(hass, id));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function zoneSuggestion(hass, id) {
+  const entity = suggestedZones(hass, id);
+  return entity ? { config: {type:"custom:aqara-fp400-zone-card", entity} } : null;
+}
+
+const relatedRoles = {
+  regions: ["sensor", a => !!a.regions && typeof a.regions === "object"],
+  targets: ["sensor", a => Array.isArray(a.targets)],
+  install_mode: ["select", a => a.options?.includes("top_mount") && a.options.includes("side_mount")],
+  side_install: ["select", a => a.options?.includes("left_corner") && a.options.includes("right_corner")],
+  coordinate_reverse: ["select", a => ["enabled","disabled","auto"].every(v => a.options?.includes(v))],
+  install_height: ["number", a => a.device_class === "distance" || a.unit_of_measurement === "mm"],
+};
+
+// Cache only registry membership. State attributes may appear after reconnecting.
+const devicesByRegistry = new WeakMap();
+function deviceEntities(registry, device) {
+  if (!device || !registry) return [];
+  let devices = devicesByRegistry.get(registry);
+  if (!devices) {
+    devices = new Map();
+    for (const [id, entry] of Object.entries(registry)) {
+      if (!entry?.device_id || (entry.platform && entry.platform !== FP_DOMAIN)) continue;
+      if (!devices.has(entry.device_id)) devices.set(entry.device_id, []);
+      devices.get(entry.device_id).push(id);
+    }
+    devicesByRegistry.set(registry, devices);
+  }
+  return devices.get(device) || [];
+}
+
+export function relatedEntity(hass, config, role) {
+  const registry = hass?.entities;
+  const states = hass?.states || {};
+  const device = registry?.[config.entity]?.device_id;
+  const [domain, matches] = relatedRoles[role];
+  const explicit = config[role + "_entity"];
+  const compatible = id => {
+    const e = registry?.[id];
+    return typeof id === "string" && id.startsWith(domain + ".") && (!e?.platform || e.platform === FP_DOMAIN) &&
+      (!device || !e?.device_id || e.device_id === device);
+  };
+  if (explicit) return compatible(explicit) ? explicit : null;
+  const candidates = deviceEntities(registry, device).filter(id =>
+    id.startsWith(domain + ".") && matches(states[id]?.attributes || {}));
+  if (candidates.length) return candidates.length === 1 ? candidates[0] : null;
+
+  // Older registries and unavailable entities may lack attributes.
+  if (!config.entity.endsWith("_zones")) return null;
+  const base = config.entity.slice("sensor.".length, -"_zones".length);
+  const suffixes = role === "side_install" ? ["side_install_position","side_install"] :
+    [role === "targets" ? "tracked_people" : role];
+  return suffixes.map(s => domain + "." + base + "_" + s)
+    .find(id => states[id] && compatible(id)) || null;
+}
+
 class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   _walkSetup() {
-    const base = this._config.entity.split(".")[1].replace(/_zones$/, "");
-    const read = (domain, name) => this._hass.states[domain + "." + base + "_" + name]?.state;
-    const mode = read("select", "install_mode");
+    const read = role => this._hass.states[relatedEntity(this._hass, this._config, role)]?.state;
+    const mode = read("install_mode");
     const mount = mode === "top_mount" ? "ceiling" :
-      mode === "side_mount" ? read("select", "side_install_position") || read("select", "side_install") : null;
-    const height = Number(read("number", "install_height"));
-    const reverse = read("select", "coordinate_reverse");
+      mode === "side_mount" ? read("side_install") : null;
+    const height = Number(read("install_height"));
+    const reverse = read("coordinate_reverse");
     const device = this._deviceId();
     if (!device || device !== this._hass.entities?.[this._targetsEntity()]?.device_id ||
       !WALK_MOUNTS.includes(mount) || mount !== this._mount() || !(height > 0) ||
@@ -834,9 +908,14 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
 
-  static getStubConfig(hass) {
-    const entity = Object.keys(hass.states).find((id) => id.startsWith("sensor.") && id.endsWith("_zones"));
-    return { entity: entity || "sensor.aqara_spatial_multi_sensor_fp400_zones" };
+  static getStubConfig(hass, entities, fallback) {
+    for (const ids of [entities, fallback]) {
+      const choices = new Set((ids || []).map(id => suggestedZones(hass, id)).filter(Boolean));
+      if (choices.size === 1) return { entity: [...choices][0] };
+      if (choices.size > 1 || ids?.some(id => hass?.entities?.[id]?.platform === FP_DOMAIN))
+        return { entity: "sensor.select_fp400_zones" };
+    }
+    return { entity: suggestedZones(hass) || "sensor.select_fp400_zones" };
   }
 
   setConfig(config) {
@@ -1238,12 +1317,10 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   // mode (top mount = ceiling) and side-install setting
   _mount() {
     if (this._config.mount) return this._config.mount;
-    // The selects' entity IDs follow their translated names ("Install mode", "Side install
-    // position"); the shorter "_side_install" is kept for setups that renamed it.
-    const base = this._config.entity.replace(/^sensor\./, "select.").replace(/_zones$/, "");
     const states = this._hass?.states || {};
-    if (states[base + "_install_mode"]?.state === "top_mount") return "ceiling";
-    const state = (states[base + "_side_install_position"] || states[base + "_side_install"])?.state;
+    const read = role => states[relatedEntity(this._hass, this._config, role)]?.state;
+    if (read("install_mode") === "top_mount") return "ceiling";
+    const state = read("side_install");
     return state === "left_corner" || state === "right_corner" ? state : "wall";
   }
 
@@ -1301,7 +1378,7 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   // ---------------------------------------------------------------- state (regions)
 
   _regionsEntity() {
-    return this._config.regions_entity || this._config.entity.replace(/_zones$/, "_regions");
+    return relatedEntity(this._hass, this._config, "regions");
   }
 
   _entityRegions() {
@@ -1328,7 +1405,7 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   _targetsEntity() {
-    return this._config.targets_entity || this._config.entity.replace(/_zones$/, "_tracked_people");
+    return relatedEntity(this._hass, this._config, "targets");
   }
 
   _deviceId() {
@@ -2194,5 +2271,6 @@ if (typeof window !== "undefined" && window.customElements && !customElements.ge
     name: "Aqara FP400 zone card",
     description: "Paint detection zones and regions and watch tracked people on the FP400 grid.",
     preview: false,
+    getEntitySuggestion: zoneSuggestion,
   });
 }
