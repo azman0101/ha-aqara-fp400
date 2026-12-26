@@ -388,3 +388,22 @@ test("every break needs its own confirmation even with an unchanged ID", () => {
   assert.equal(manualContour(parts, [[]], 0).error, "gap");
   assert.equal(manualContour(parts, [[],[]], 0).cells.size, 95);
 });
+
+test("a frozen leftover track does not block resuming under a new ID", () => {
+  const at = (id, x, points) => ({...target(id, x), dynamic_points: points, micro_motion_points: points});
+  const run = (leftover) => {
+    const w = new WalkRecorder("wall");
+    for (let i = 0; i < 4; i++) w.observe(time(i), [at(1, 25 + i, 20)]);
+    w.observe(time(16), [leftover(16), at(2, 60, 20)]);
+    const first = w.status;
+    w.resume(time(16));
+    for (let i = 17; i < 21; i++) w.observe(time(i), [leftover(i), at(2, 60 + i, 20)]);
+    return [first, w.status, w.segment, w.samples.at(-1).reason];
+  };
+  assert.deepEqual(run(() => at(1, 28, 0)), ["changed", "recording", 2, undefined]);
+  // A second person who moves, or still returns radar points, remains ambiguous.
+  assert.deepEqual(run(i => at(1, 28 + i, 0)).slice(0, 2), ["ambiguous", "ambiguous"]);
+  assert.deepEqual(run(() => at(1, 28, 20)).slice(0, 2), ["ambiguous", "ambiguous"]);
+  // Someone never seen alone is never ignored.
+  assert.deepEqual(run(() => at(3, 28, 0)).slice(0, 2), ["ambiguous", "ambiguous"]);
+});

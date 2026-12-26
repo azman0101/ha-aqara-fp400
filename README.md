@@ -280,8 +280,11 @@ perimeter on a separate local grid. No mask is written and no background learnin
 ### Resuming after a blind spot
 
 Keep recording while out of sight. Return alone and wait for three fresh positions.
-If the radar assigns a different ID, choose **Confirm target and resume**. You can also
-use this action during tracking loss. The previous segment stays in the same lap.
+If the radar assigns a different ID, choose **Confirm target and resume** once you are back.
+The old track can stay frozen for several seconds where you left. It is ignored if it has
+the exact last position recorded while you were alone and almost no radar points. A second
+person who moves or returns radar points still pauses the recording.
+The previous segment stays in the same lap.
 Finish near the starting point. Export the private JSON before leaving the card.
 
 If no lap qualifies automatically, **Fill blind spots on lap** is available for a split

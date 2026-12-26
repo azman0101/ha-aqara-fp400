@@ -146,7 +146,7 @@ def exercise(browser, url, width):
     assert page.locator(".line").get_attribute("d").count("M") == 2
     page.evaluate("emit(11,0)")
     assert "Suivi perdu" in page.locator(".progress").inner_text()
-    tap("resume")
+    assert page.locator('[data-action="resume"]').count() == 0
     assert "trois" in page.locator(".progress").inner_text()
     page.evaluate("for(let i=20;i<=23;i++) emit(i)")
     assert page.locator(".line").get_attribute("d").count("M") == 3

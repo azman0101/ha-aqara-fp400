@@ -267,6 +267,7 @@ export class WalkRecorder {
     this.mount = mount;
     this.samples = [];
     this.ids = new Map();
+    this.seen = new Map(); // last position of each person while alone
     this.lap = 1;
     this.segment = 0;
     this.status = "recording";
@@ -308,6 +309,22 @@ export class WalkRecorder {
     if (this.status !== "setup") this.status = "finished";
   }
 
+  // After someone leaves and returns under a new ID, the radar can keep the old track for
+  // several seconds, frozen at its last position with almost no radar points. Only a track
+  // already seen alone is ignored; the new ID still requires confirmation.
+  _withoutGhosts(people) {
+    if (people.length < 2) return people;
+    const live = people.filter(t => {
+      const old = this.seen.get(t.id);
+      return !(old && old.x === t.x && old.y === t.y &&
+        Number.isFinite(t.dynamic_points) && Number.isFinite(t.micro_motion_points) &&
+        t.dynamic_points + t.micro_motion_points <= 2);
+    });
+    if (live.length) return live;
+    const current = people.filter(t => this.ids.get(t.id) === this.target);
+    return current.length ? current : people;
+  }
+
   observe(updated, targets) {
     if (this.status !== "recording" || updated === this.skip) return;
     const time = typeof updated === "string" ? Date.parse(updated) : NaN;
@@ -320,8 +337,9 @@ export class WalkRecorder {
       if (time - this.lastTime > WALK_GAP_MS) this._break();
       this.lastTime = time;
     }
-    const people = Array.isArray(targets) ? targets.filter(t => t &&
-      ["person", "child"].includes(t.type)) : [];
+    const people = this._withoutGhosts(Array.isArray(targets) ? targets.filter(t => t &&
+      ["person", "child"].includes(t.type)) : []);
+    if (people.length === 1) this.seen.set(people[0].id, people[0]);
     const t = people.length === 1 ? people[0] : null;
     const s = { ms: (this.lastTime ?? 0) - (this.start ?? 0), lap: this.lap, segment: this.segment };
     if (t && Number.isSafeInteger(t.id) && validCoordinates(t)) {
@@ -976,15 +994,13 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
         });
       }
       const status = w.status === "recording" ? (w.awaitingUpdate ? "waiting" : samples.at(-1)?.reason || (samples.length ? "recording" : "waiting")) : w.status;
-      box.querySelector(".progress").textContent = t(status);
+      box.querySelector(".progress").textContent = t(status) + (status === "waiting" ? " · " + w.streak + "/3" : "");
     } else {
       this._walkLayer.querySelectorAll("path").forEach(p => p.removeAttribute("d"));
       box.querySelector(".stats").textContent = "";
       box.querySelector(".progress").textContent = blocked ? t(blocked) : "";
     }
-    const lost = w?.status === "recording" && !w.awaitingUpdate &&
-      ["missing","outside","jump","invalid"].includes(w.samples.at(-1)?.reason);
-    const key = JSON.stringify([lost, this._lang(), w?.status, w?.lap, !!w?.samples.length, blocked, restricted, setup]);
+    const key = JSON.stringify([this._lang(), w?.status, w?.lap, !!w?.samples.length, blocked, restricted, setup]);
     if (key === this._walkKey) return;
     this._walkKey = key;
     box.querySelector(".guide").textContent = t("guide") +
@@ -1017,7 +1033,6 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
     const current = () => this._hass.states[this._targetsEntity()]?.attributes?.updated;
     if (w.status === "recording") {
       add("pause", () => w.pause());
-      if (lost) add("resume", () => { w.pause(); w.resume(current()); }, !!blocked);
     }
     else if (!["setup", "limit"].includes(w.status)) {
       if (w.status === "finished") add("lap", () => w.resume(current(), true), !!blocked);
