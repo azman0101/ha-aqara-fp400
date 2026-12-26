@@ -247,3 +247,18 @@ test("walking past the start is trimmed before the crossing check", () => {
     assert.equal(preview(samples).cells.size, 36, "beyond " + beyond);
   }
 });
+
+test("ambiguity and target changes only void a lap when a later position would bridge them", () => {
+  for (const reason of ["ambiguous", "changed"]) {
+    const rejected = s => ({ms:s.ms + 250, lap:1, segment:1, reason, target:reason === "changed" ? 2 : undefined});
+    const done = lap();
+    const complete = preview([...done, rejected(done.at(-1))]);
+    assert.deepEqual([complete.count, complete.cells.size], [1, 36], reason);
+    const open = lap().slice(0, -4);
+    const unfinished = preview([...open, rejected(open.at(-1))]);
+    assert.deepEqual([unfinished.count, unfinished.results[0].error], [0, "open"], reason);
+    const between = lap();
+    between.splice(20, 0, rejected(between[19]));
+    assert.equal(preview(between).results[0].error, "gap", reason);
+  }
+});
