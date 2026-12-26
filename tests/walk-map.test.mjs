@@ -140,7 +140,7 @@ test("L-shaped walk preserves recess", () => {
   assert.ok(!result.cells.has(6*16+6));
 });
 test("gaps, interruptions, identity changes and impossible speeds cannot vote", () => {
-  for (const change of [{ms:6001},{ms:5100,x:180},{target:2},{reason:"ambiguous"},{segment:2},{x:500}]) {
+  for (const change of [{ms:6001},{ms:5100,x:180},{target:2},{reason:"ambiguous"},{reason:"changed"},{x:500}]) {
     const samples = lap();
     Object.assign(samples[9],change);
     assert.equal(preview(samples).results[0].error,"gap");
@@ -208,5 +208,42 @@ test("public review fixtures reproduce the documented outcomes", () => {
       if (name === "open") assert.equal(result.results[0].error, "open");
       else assert.equal(result.count, name === "tie" ? 2 : 1);
     }
+  }
+});
+
+test("short losses are bridged, rejected ends are ignored", () => {
+  const missing = s => ({ms:s.ms, lap:s.lap, segment:s.segment, reason:"missing"});
+  const holed = lap();
+  holed[9] = missing(holed[9]);
+  holed[10].reason = holed[11].reason = "waiting";
+  assert.equal(preview(holed).cells.size, 36);
+  const ends = lap();
+  const tail = {ms:ends.at(-1).ms + 500, lap:1, segment:1, reason:"missing"};
+  assert.equal(preview([missing(ends[0]), ...ends.slice(1), tail]).cells.size, 36);
+  const lost = lap();
+  for (const i of [9,10,11]) lost[i] = missing(lost[i]);
+  assert.equal(preview(lost).results[0].error, "gap");
+});
+
+test("a recorded pause within the limits does not void the lap", () => {
+  const w = new WalkRecorder("wall");
+  const at = n => new Date(1700000000000 + n * 500).toISOString();
+  const frames = lap().map(s => ({id:1, type:"person", x:s.x, y:s.y, row:2, col:8}));
+  frames.forEach((f, i) => {
+    if (i === 20) { w.pause(); w.resume(at(i)); return; }
+    w.observe(at(i), [f]);
+  });
+  assert.equal(walkPreview(w.snapshot(), 0).count, 1);
+});
+
+test("walking past the start is trimmed before the crossing check", () => {
+  for (const beyond of [0.5, 1, 1.5, 2.4]) {
+    const samples = lap();
+    const end = samples.at(-1);
+    for (let i = 1; i <= Math.ceil(beyond * 2); i++) {
+      const col = 2 + beyond * i / Math.ceil(beyond * 2);
+      samples.push({...end, x:(8-col)*50, ms:end.ms + i*500});
+    }
+    assert.equal(preview(samples).cells.size, 36, "beyond " + beyond);
   }
 });

@@ -458,24 +458,32 @@ export function walkCells(poly, margin) {
   return cells;
 }
 
-function walkLap(samples, mount, margin) {
-  const points = [];
-  let prev;
+// Positions usable for a contour: accepted ones, plus the confirmation samples that led to an accepted one.
+// Rejected samples are ignored, so a short loss of tracking is bridged by a straight line within the limits
+// below. An ambiguity or a change of target between two positions is never bridged.
+function walkTrack(samples) {
+  const track = [];
+  let waiting = [], doubt = false;
   for (const s of samples) {
-    if (s.reason === "waiting" && !prev) continue;
-    const point = walkPoint(s.x, s.y, mount);
-    if (s.reason || !point || !s.target) return {error:"gap"};
-    if (prev) {
-      const dt = s.ms - prev.ms;
-      const cm = distance(point, points.at(-1)) * CELL_CM;
-      if (s.segment !== prev.segment || s.target !== prev.target || dt <= 0 ||
-          dt > 1500 || cm > 100 || cm > dt * 0.2) return {error:"gap"};
+    if (s.reason === "waiting") {
+      if (waiting.length && waiting[0].target !== s.target) waiting = [];
+      waiting.push(s);
+    } else if (!s.reason) {
+      const run = [...waiting.filter(w => w.target === s.target), s];
+      if (doubt && track.length) return null;
+      track.push(...run);
+      waiting = [];
+      doubt = false;
+    } else {
+      waiting = [];
+      if (s.reason === "ambiguous" || s.reason === "changed") doubt = true;
     }
-    points.push(point);
-    prev = s;
   }
-  if (!prev || prev.ms - samples.find(s => !s.reason).ms < 10000) return {error:"short"};
-  if (distance(points[0], points.at(-1)) * CELL_CM > 75) return {error:"open"};
+  return track;
+}
+
+// Median filter, simplification and shape checks of one closed candidate.
+function walkContour(points, margin) {
   const median = (a,b,c) => [a,b,c].sort((x,y) => x-y)[1];
   // Linear segments already interpolate between consecutive validated samples.
   const filtered = points.map((p,i) => !i || i === points.length-1 ? p :
@@ -495,6 +503,40 @@ function walkLap(samples, mount, margin) {
   if (Math.abs(area) < 1e-8) return {error:"flat"};
   const cells = walkCells(poly,margin);
   return cells.size ? {poly,cells} : {error:"flat"};
+}
+
+function walkLap(samples, mount, margin) {
+  const track = walkTrack(samples);
+  if (!track) return {error:"gap"};
+  const points = [];
+  let prev;
+  for (const s of track) {
+    const point = walkPoint(s.x, s.y, mount);
+    if (!point || !s.target) return {error:"gap"};
+    if (prev) {
+      const dt = s.ms - prev.ms;
+      const cm = distance(point, points.at(-1)) * CELL_CM;
+      if (s.target !== prev.target || dt <= 0 || dt > 1500 || cm > 100 || cm > dt * 0.2) return {error:"gap"};
+    }
+    points.push(point);
+    prev = s;
+  }
+  if (!prev || prev.ms - track[0].ms < 10000) return {error:"short"};
+  const fromStart = points.map(p => distance(points[0], p) * CELL_CM);
+  // A walker often carries on past the start. In the final approach (after the path was last over 150 cm
+  // away), cut where it comes closest to the start and gives a contour that does not cross itself.
+  let away = fromStart.length - 1;
+  while (away >= 0 && fromStart[away] <= 150) away--;
+  const ends = [...points.keys()]
+    .filter(i => (away < 0 ? i === points.length-1 : i > away) && fromStart[i] <= 75 && track[i].ms - track[0].ms >= 10000)
+    .sort((a,b) => fromStart[a] - fromStart[b] || b - a);
+  let first;
+  for (const end of ends) {
+    const result = walkContour(points.slice(0, end+1), margin);
+    if (result.cells) return result;
+    first ??= result;
+  }
+  return first ?? {error:"open"};
 }
 
 export function walkPreview(data, margin = 25) {
@@ -583,7 +625,6 @@ class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
     link.download = "fp400.walk-map.private.json";
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-    this._walk.dirty = false;
   }
 
   _previewWalk(box, w) {

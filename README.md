@@ -259,10 +259,11 @@ perimeter on a separate local grid. No mask is written and no background learnin
 
 ### Reviewing the proposal
 
-Wait for three samples at the start. Walk for at least 10 seconds, leave at most
-75 cm between the start and end and stay within the grid. A break, ambiguous target,
-crossing or invalid loop excludes that lap. Continuous segments use a three-sample
-median and straight lines between observations no more than 1.5 s and 1 m apart.
+Wait for three samples at the start. Walk for at least 10 seconds, finish within
+75 cm of the start and stay within the grid. Within a lap, samples are filtered with a three-sample
+median. A short loss of tracking is bridged by a straight line if the two positions are no more than
+1.5 s and 1 m apart. A longer break, an ambiguity or a change of target excludes the lap. So does a
+crossing or an invalid loop. Walking up to about 1.5 m past the start is trimmed.
 The contour follows recesses and is simplified at 20 cm. Ceiling is recording only.
 
 A cell centre inside, on the line or within 0, 25 (default) or 50 cm counts as inside.
