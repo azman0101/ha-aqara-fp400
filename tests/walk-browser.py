@@ -144,11 +144,17 @@ def exercise(browser, url, width):
     tap("resume")
     page.evaluate("for(let i=7;i<=10;i++) emit(i)")
     assert page.locator(".line").get_attribute("d").count("M") == 2
+    page.evaluate("emit(11,0)")
+    assert "Suivi perdu" in page.locator(".progress").inner_text()
+    tap("resume")
+    assert "trois" in page.locator(".progress").inner_text()
+    page.evaluate("for(let i=20;i<=23;i++) emit(i)")
+    assert page.locator(".line").get_attribute("d").count("M") == 3
     tap("finish")
     with page.expect_download() as download:
         tap("export")
     trace = download.value.path().read_bytes()
-    assert len(json.loads(trace)["samples"]) == 10
+    assert len(json.loads(trace)["samples"]) == 15
     tap("lap")
     page.evaluate("moveSensor()")
     assert "Montage" in page.locator(".progress").inner_text()

@@ -363,3 +363,28 @@ test("recheck sensor identity, mask content and availability before sending a dr
     await c._saveRegion();
   }
 });
+
+import {walkFragments, manualContour} from "../custom_components/aqara_fp400/www/aqara-fp400-zone-card.js";
+
+test("a blind corner requires explicit manual repair and never becomes a vote", () => {
+  const raw = readFileSync("docs/walk-map/synthetic-gap.json","utf8");
+  const data = parseWalk(raw);
+  assert.equal(walkPreview(data).count, 0);
+  const parts = walkFragments(data, 1);
+  assert.equal(parts.length, 2);
+  assert.equal(manualContour(parts, [], 0).error, "gap");
+  assert.equal(manualContour(parts, [[[13,8]]], 0).cells.size, 95);
+  assert.equal(manualContour(parts, [[[1,10]]], 0).error, "cross");
+  assert.equal(manualContour([parts[0],parts[1].slice(0,4)], [[]], 0).error, "open");
+  assert.equal(walkPreview(data).count, 0);
+  assert.deepEqual(data, JSON.parse(raw));
+});
+
+test("every break needs its own confirmation even with an unchanged ID", () => {
+  const data = parseWalk(readFileSync("docs/walk-map/synthetic-l.json","utf8"));
+  for (const s of data.samples) s.segment = s.ms < 5000 ? 1 : s.ms < 15000 ? 2 : 3;
+  const parts = walkFragments(data, 1);
+  assert.equal(parts.length, 3);
+  assert.equal(manualContour(parts, [[]], 0).error, "gap");
+  assert.equal(manualContour(parts, [[],[]], 0).cells.size, 95);
+});

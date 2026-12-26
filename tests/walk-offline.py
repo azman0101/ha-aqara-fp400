@@ -37,6 +37,20 @@ def review(browser, width):
     picker.set_input_files(KIT / "synthetic-open.json")
     page.get_by_text("#1 open loop").wait_for()
     assert page.locator(".proposal").count() == 0
+    picker.set_input_files(KIT / "synthetic-gap.json")
+    page.get_by_text("Fill blind spots on lap 1").click()
+    assert page.locator(".proposal").count() == 0
+    svg = page.locator(".preview > svg")
+    rect = svg.bounding_box()
+    corner = dict(x=rect["width"]*13/16, y=rect["height"]*8/20)
+    svg.click(position=corner)
+    page.get_by_text("Undo last step").click()
+    svg.click(position=corner)
+    page.get_by_text("Confirm link").click()
+    page.locator('[data-margin="0"]').click()
+    assert page.locator('.proposal [aria-pressed=true]').count() == 95
+    page.get_by_text("Leave manual draft").click()
+    assert page.locator(".proposal").count() == 0
     assert not errors, errors
     page.close()
     print(f"Offline review passed at {width}px")
