@@ -97,7 +97,8 @@ const STRINGS = {
     "walk.live": "Activez le suivi en direct.", "walk.learn": "Attendez la fin de l’apprentissage du fond.",
     "walk.edit": "Terminez vos modifications.", "walk.config": "Vérifiez l’appareil, le montage, la hauteur et les coordonnées.",
     "walk.paused": "En pause", "walk.finished": "Tour terminé", "walk.waiting": "En attente de trois observations stables",
-    "walk.ambiguous": "Plusieurs cibles. Reprenez seul.", "walk.changed": "Cible différente. Confirmez avant de poursuivre.",
+    "walk.follow": "Suivre la cible à {m} m ({state})", "walk.moving": "en mouvement", "walk.still": "immobile",
+    "walk.ambiguous": "Plusieurs cibles. Choisissez la vôtre.", "walk.changed": "Cible différente. Confirmez avant de poursuivre.",
     "walk.offline": "Vue interrompue ou radar indisponible. Vérifiez la connexion.", "walk.setup": "Montage modifié. Recommencez.",
     "walk.missing": "Suivi perdu. Revenez seul dans le champ et attendez trois positions. Le début du tour est conservé.", "walk.invalid": "Observation invalide", "walk.jump": "Saut de position",
     "walk.late": "Horodatage invalide", "walk.outside": "Hors grille", "walk.limit": "Session pleine. Exportez votre parcours.",
@@ -116,7 +117,8 @@ const STRINGS = {
     "walk.live": "Enable live tracking first.", "walk.learn": "Wait for background learning to finish.",
     "walk.edit": "Finish editing first.", "walk.config": "Check device, mounting, height and coordinate settings.",
     "walk.paused": "Paused", "walk.finished": "Lap complete", "walk.waiting": "Waiting for three stable observations",
-    "walk.ambiguous": "Multiple targets. Resume alone.", "walk.changed": "Target changed. Confirm before continuing.",
+    "walk.follow": "Follow the target at {m} m ({state})", "walk.moving": "moving", "walk.still": "still",
+    "walk.ambiguous": "Multiple targets. Choose yours.", "walk.changed": "Target changed. Confirm before continuing.",
     "walk.offline": "View interrupted or sensor offline. Check connection.", "walk.setup": "Setup changed. Start over.",
     "walk.missing": "Tracking lost. Return alone and wait for three positions. Your lap is preserved.", "walk.invalid": "Invalid observation", "walk.jump": "Position jump",
     "walk.late": "Invalid timestamp", "walk.outside": "Outside grid", "walk.limit": "Session full. Export your trace.",
@@ -289,6 +291,9 @@ function validCoordinates(t) {
     && t.row >= 0 && t.row < 20 && t.col >= 0 && t.col < 16;
 }
 
+const walkPeople = targets => Array.isArray(targets) ?
+  targets.filter(t => t && ["person", "child"].includes(t.type)) : [];
+
 export class WalkRecorder {
   constructor(mount) {
     if (!WALK_MOUNTS.includes(mount)) throw new Error("Unsupported mount");
@@ -296,6 +301,7 @@ export class WalkRecorder {
     this.samples = [];
     this.ids = new Map();
     this.seen = new Map(); // last position of each person while alone
+    this.follow = null; // ID confirmed by the user; others are ignored while it is present
     this.lap = 1;
     this.segment = 0;
     this.status = "recording";
@@ -317,9 +323,10 @@ export class WalkRecorder {
     this._break();
   }
 
-  resume(currentUpdate, newLap = false) {
+  resume(currentUpdate, newLap = false, follow = null) {
     if (this.status === "recording" || this.status === "limit" || this.status === "setup") return;
     if (newLap) this.lap++;
+    this.follow = follow ?? (newLap ? this.follow : null);
     this._break();
     this.target = null; // explicit confirmation of a new segment
     this.status = "recording";
@@ -336,6 +343,8 @@ export class WalkRecorder {
     this.dirty = true;
     if (this.status !== "setup") this.status = "finished";
   }
+
+  candidates(targets) { return this._withoutGhosts(walkPeople(targets)); }
 
   // After someone leaves and returns under a new ID, the radar can keep the old track for
   // several seconds, frozen at its last position with almost no radar points. Only a track
@@ -365,8 +374,9 @@ export class WalkRecorder {
       if (time - this.lastTime > WALK_GAP_MS) this._break();
       this.lastTime = time;
     }
-    const people = this._withoutGhosts(Array.isArray(targets) ? targets.filter(t => t &&
-      ["person", "child"].includes(t.type)) : []);
+    const all = walkPeople(targets);
+    const followed = this.follow !== null && all.find(t => t.id === this.follow);
+    const people = followed ? [followed] : this._withoutGhosts(all);
     if (people.length === 1) this.seen.set(people[0].id, people[0]);
     const t = people.length === 1 ? people[0] : null;
     const s = { ms: (this.lastTime ?? 0) - (this.start ?? 0), lap: this.lap, segment: this.segment };
@@ -378,7 +388,8 @@ export class WalkRecorder {
     else if (!people.length) s.reason = "missing";
     else if (people.length > 1) s.reason = "ambiguous";
     else if (!s.target) s.reason = "invalid";
-    else if (this.target !== null && this.target !== s.target) s.reason = "changed";
+    else if ((this.target !== null && this.target !== s.target) ||
+      (this.follow !== null && !followed)) s.reason = "changed";
     else if (!walkPoint(s.x, s.y, this.mount)) s.reason = "outside";
     else {
       if (this.candidate !== s.target) {
@@ -613,11 +624,48 @@ export function walkFragments(data, lap) {
   return parts;
 }
 
+// Number of links to confirm: one per gap, plus one to close a loop that ends too far away.
+export function linksNeeded(parts) {
+  return parts.length - 1 + (distance(parts[0][0], parts.at(-1).at(-1)) * CELL_CM > 75 ? 1 : 0);
+}
+
+// A real walk wobbles and often crosses itself. Keep everything the path encloses: draw it on
+// a 5 cm raster and flood from the outside.
+function enclosedContour(points, margin) {
+  const scale = 10, w = 16*scale+3, h = 20*scale+3;
+  const grid = new Uint8Array(w*h); // 1 path, 2 outside
+  const at = (x,y) => (Math.floor(y*scale)+1)*w + Math.floor(x*scale)+1;
+  const loop = [...points, points[0]];
+  for (let i=1; i<loop.length; i++) {
+    const [a,b] = [loop[i-1],loop[i]];
+    const n = Math.ceil(distance(a,b)*scale*4) || 1;
+    for (let j=0; j<=n; j++) grid[at(a[0]+(b[0]-a[0])*j/n, a[1]+(b[1]-a[1])*j/n)] = 1;
+  }
+  const stack = [0];
+  grid[0] = 2;
+  while (stack.length) {
+    const p = stack.pop(), x = p%w;
+    for (const q of [x && p-1, x<w-1 && p+1, p-w, p+w]) {
+      if (q === false || q < 0 || q >= grid.length || grid[q]) continue;
+      grid[q] = 2;
+      stack.push(q);
+    }
+  }
+  if (grid.reduce((n,v) => n + !v, 0) < scale*scale) return {error:"flat"};
+  const cells = new Set();
+  for (let i=0; i<320; i++) {
+    const c = [i%16+0.5, Math.floor(i/16)+0.5];
+    if (grid[at(...c)] !== 2 || loop.some((p,j) => j && edgeDistance(c,loop[j-1],p) <= margin/CELL_CM + 1e-8)) cells.add(i);
+  }
+  return cells.size ? {poly:simplify(loop), cells, crossed:true} : {error:"flat"};
+}
+
 export function manualContour(parts, links, margin) {
-  if (parts.length < 2 || links.length !== parts.length - 1) return {error:"gap"};
+  if (!parts.length || links.length < parts.length - 1 || links.length > parts.length) return {error:"gap"};
   const points = parts.flatMap((part,i) => [...part, ...(links[i] || [])]);
-  if (distance(points[0], points.at(-1)) * CELL_CM > 75) return {error:"open"};
-  return walkContour(points, margin, true);
+  if (links.length < linksNeeded(parts)) return {error:"open"};
+  const result = walkContour(points, margin, true);
+  return result.error === "cross" ? enclosedContour(points, margin) : result;
 }
 
 export function walkPreview(data, margin = 25) {
@@ -803,12 +851,16 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
         byLap.get(s.lap).push(s);
       }
       for (const result of preview.results) {
-        if (result.error !== "gap") continue;
+        if (!["gap","open","cross"].includes(result.error)) continue;
         const lap = result.lap;
         const accepted = byLap.get(lap).filter(s => !s.reason);
-        if (!accepted.length || accepted.at(-1).ms - accepted[0].ms < 10000) continue;
+        if (!accepted.length || accepted.at(-1).ms - accepted[0].ms < 10000) {
+          line("#" + lap + tr(" · Moins de 10 s de positions acceptées, impossible à compléter.",
+            " · Under 10 s of accepted positions, cannot be completed."));
+          continue;
+        }
         const parts = walkFragments({mount:w.mount, samples:byLap.get(lap)}, lap);
-        if (parts.length < 2) continue;
+        if (!parts.length) continue;
         action(tr("Compléter les angles morts du tour ", "Fill blind spots on lap ") + lap,
           () => { plan.draft = {parts, lap, links:[], pending:[]}; });
       }
@@ -816,10 +868,12 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
     }
     const {parts,lap,links,pending} = draft;
     const active = links.length;
-    const done = active === parts.length - 1;
+    const needed = linksNeeded(parts);
+    const done = active >= needed;
+    const next = i => parts[(i+1) % parts.length][0];
     line("#" + lap + tr(" · Tracé manuel local, exclu du vote et de l’export.",
       " · Local manual draft, excluded from voting and export."));
-    if (!done) line((active+1) + "/" + (parts.length-1) + tr(
+    if (!done) line((active+1) + "/" + needed + (active === parts.length-1 ? tr(" · Retour au départ"," · Back to the start") : "") + tr(
       " · Vert mesuré, orange non observé. Vérifiez que les deux points sont bien vous. Touchez chaque virage dans l’ordre depuis A, ou validez le trait direct vers B.",
       " · Green measured, orange unobserved. Check both endpoints are yours. Tap bends in order from A or confirm the straight line to B."));
     const svg = this._el("svg",{viewBox:"0 0 16 20"});
@@ -836,9 +890,9 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
       if (i<=16) draw([[i,0],[i,20]],"#dae2eb");
     }
     for (const part of parts) draw(part,"#067352");
-    links.forEach((link,i) => draw([parts[i].at(-1),...link,parts[i+1][0]],"#bc5500","0.25 0.12"));
+    links.forEach((link,i) => draw([parts[i].at(-1),...link,next(i)],"#bc5500","0.25 0.12"));
     if (!done) {
-      const a = parts[active].at(-1), b = parts[active+1][0];
+      const a = parts[active].at(-1), b = next(active);
       draw([a,...pending,b],"#e65d00","0.25 0.12");
       for (const [label,[x,y]] of [["A",a],["B",b]]) {
         svg.appendChild(this._el("circle",{cx:x,cy:flip(y),r:0.19,fill:"#be3900"}));
@@ -862,7 +916,14 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
     action(tr("Quitter le tracé manuel","Leave manual draft"), () => { delete plan.draft; plan.changes.clear(); });
     if (!done) return;
     const result = manualContour(parts, links, plan.margin);
-    if (result.error) { line(errors[result.error]); return; }
+    if (result.error) {
+      line(tr("Tracé refusé : ","Path rejected: ") + errors[result.error] +
+        tr(". Annulez la dernière étape pour le corriger.",". Undo the last step to fix it.")).style.fontWeight = "bold";
+      return;
+    }
+    line(tr("Circuit fermé. Périmètre proposé ci-dessous, rien n’est écrit dans le capteur.",
+      "Loop closed. Proposed perimeter below, nothing is written to the sensor.") +
+      (result.crossed ? tr(" Le tracé se recoupe : son contour extérieur est utilisé."," The path crosses itself: its outer outline is used.") : "")).style.fontWeight = "bold";
     return result;
   }
 
@@ -1028,8 +1089,16 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
       box.querySelector(".stats").textContent = "";
       box.querySelector(".progress").textContent = blocked ? t(blocked) : "";
     }
-    const key = JSON.stringify([this._lang(), w?.status, w?.lap, !!w?.samples.length, blocked, restricted, setup]);
-    if (key === this._walkKey) return;
+    const choices = w && !["recording","finished","setup","limit"].includes(w.status) ?
+      w.candidates(attrs.targets).sort((a,b) => a.id-b.id) : [];
+    const describe = c => t("follow", { m: (Math.hypot(c.x,c.y)/100).toFixed(1),
+      state: t(c.activity === "active" ? "moving" : "still") });
+    const key = JSON.stringify([choices.map(c => c.id), this._lang(), w?.status, w?.lap, !!w?.samples.length, blocked, restricted, setup]);
+    if (key === this._walkKey) {
+      // Keep the same buttons while positions change, so a tap is never lost.
+      if (choices.length > 1) box.querySelectorAll('[data-action="resume"]').forEach((b,i) => { b.textContent = describe(choices[i]); });
+      return;
+    }
     this._walkKey = key;
     box.querySelector(".guide").textContent = t("guide") +
       (setup ? " · " + t(setup.mount) + " · " + this._fmtDist(setup.height / 10).replaceAll(" ", " ") : "") +
@@ -1053,6 +1122,7 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
         this._render();
       };
       controls.appendChild(button);
+      return button;
     };
     if (!w) {
       add("start", () => this._beginWalk(), !!blocked);
@@ -1064,7 +1134,9 @@ export class AqaraFp400ZoneCard extends (globalThis.HTMLElement ?? class {}) {
     }
     else if (!["setup", "limit"].includes(w.status)) {
       if (w.status === "finished") add("lap", () => w.resume(current(), true), !!blocked);
-      else add("resume", () => w.resume(current()), !!blocked);
+      else if (choices.length > 1) for (const c of choices)
+        add("resume", () => w.resume(current(), false, c.id), !!blocked).textContent = describe(c);
+      else add("resume", () => w.resume(current(), false, choices[0]?.id), !!blocked);
     }
     if (!["setup", "limit", "finished"].includes(w.status)) {
       add("finish", () => { w.status = "finished"; }, !w.samples.length);

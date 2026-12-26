@@ -40,7 +40,8 @@ indicates a tie awaiting a decision. Tied cells are excluded from the count.
   Tap the missing bend 13 cells from the left and 8 down from the top. Undo, repeat
   and confirm. Expect 95 cells at 0 cm. Leaving the draft removes the proposal.
 - **Open walk.** The trace stays visible. Expect an open-loop warning and no
-  proposal grid, even immediately after a valid sample.
+  proposal grid, even immediately after a valid sample. The manual action can
+  close the loop with one link.
 
 ## Verify the files against the code
 

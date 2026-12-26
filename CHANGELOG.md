@@ -3,6 +3,11 @@
 Releases of the azman0101 fork. Earlier versions are
 [RAR/ha-aqara-fp400](https://github.com/RAR/ha-aqara-fp400) releases.
 
+## 1.3.10b3 (pre-release)
+
+- Walk & Map follows the target you confirm and ignores other people and leftover tracks until its ID disappears. With several targets, choose yours by distance and movement.
+- A manual draft no longer fails when the walk crosses itself: its outer outline is used. A loop that ends away from its start can be closed with one more link. The card states the result, or why the path was rejected.
+
 ## 1.3.10b2 (pre-release)
 
 - Walk & Map no longer pauses again after each confirmation when the radar keeps the old, frozen track of a walker who left and came back. The new ID still needs one confirmation.

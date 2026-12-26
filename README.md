@@ -282,8 +282,10 @@ perimeter on a separate local grid. No mask is written and no background learnin
 Keep recording while out of sight. Return alone and wait for three fresh positions.
 If the radar assigns a different ID, choose **Confirm target and resume** once you are back.
 The old track can stay frozen for several seconds where you left. It is ignored if it has
-the exact last position recorded while you were alone and almost no radar points. A second
-person who moves or returns radar points still pauses the recording.
+the exact last position recorded while you were alone and almost no radar points. If several
+targets remain, the card offers one button for each with its distance and whether it moves:
+choose yours. The confirmed target is then followed and other people are ignored until its
+ID disappears. If two people cross, the radar can swap their IDs without notice.
 The previous segment stays in the same lap.
 Finish near the starting point. Export the private JSON before leaving the card.
 
@@ -292,7 +294,8 @@ wall or corner lap with at least 10 seconds between the first and last accepted 
 Only proceed if all segments belong to you. Green shows accepted sections. For each
 orange gap, tap any missing bends in order from A to B (25 cm snapping), then confirm.
 Confirm without adding bends only for a straight path. Undo lets you revise a link.
-Open loops and crossings can still be rejected. This separate draft skips median smoothing
+A loop that ends more than 75 cm from its start needs one more link back to the start. If the
+path crosses itself, its outer outline is used. This separate draft skips median smoothing
 to preserve bends, contributes no automatic votes and never changes the device or JSON.
 Leaving the draft discards manual work. Existing recordings can be reviewed offline.
 A drawn connector does not extend the physical field of view.

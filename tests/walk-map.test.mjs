@@ -374,7 +374,8 @@ test("a blind corner requires explicit manual repair and never becomes a vote", 
   assert.equal(parts.length, 2);
   assert.equal(manualContour(parts, [], 0).error, "gap");
   assert.equal(manualContour(parts, [[[13,8]]], 0).cells.size, 95);
-  assert.equal(manualContour(parts, [[[1,10]]], 0).error, "cross");
+  const crossed = manualContour(parts, [[[1,10]]], 0);
+  assert.ok(crossed.crossed && crossed.cells.size > 0);
   assert.equal(manualContour([parts[0],parts[1].slice(0,4)], [[]], 0).error, "open");
   assert.equal(walkPreview(data).count, 0);
   assert.deepEqual(data, JSON.parse(raw));
@@ -406,4 +407,44 @@ test("a frozen leftover track does not block resuming under a new ID", () => {
   assert.deepEqual(run(() => at(1, 28, 20)).slice(0, 2), ["ambiguous", "ambiguous"]);
   // Someone never seen alone is never ignored.
   assert.deepEqual(run(() => at(3, 28, 0)).slice(0, 2), ["ambiguous", "ambiguous"]);
+});
+
+test("a wobbling path that crosses itself still gives its enclosed area", () => {
+  const corners = [[3,2],[13,2],[13,12],[3,12],[3,2]], path = [];
+  for (let k = 1; k < corners.length; k++) for (let j = 0; j < 20; j++) {
+    const back = j % 5 === 4 ? j - 3 : j, side = j % 2 ? 0.1 : -0.1;
+    path.push(corners[k].map((v,d) => corners[k-1][d] + (v-corners[k-1][d])*back/20 + side));
+  }
+  path.splice(10, 0, [9,2], [9,3.5], [8,1]); // hesitation at the wall
+  path.push([3,2.5]);
+  const inner = manualContour([path], [], 0);
+  assert.equal(inner.crossed, true);
+  for (let i = 0; i < 320; i++) {
+    const x = i%16, y = i>>4;
+    if (x >= 4 && x <= 11 && y >= 3 && y <= 10) assert.ok(inner.cells.has(i), `${x},${y}`);
+    if (x < 2 || x > 13 || y < 1 || y > 12) assert.ok(!inner.cells.has(i), `${x},${y}`);
+  }
+  // Ends too far apart: one more link closes the loop.
+  const open = path.slice(0, 70);
+  assert.equal(manualContour([open], [], 0).error, "open");
+  assert.ok(manualContour([open], [[]], 0).cells.size > 0);
+  assert.equal(manualContour([[[3,2],[9,2],[3,2]]], [], 0).error, "flat");
+});
+
+test("a confirmed target is followed among other people until its ID is lost", () => {
+  const w = new WalkRecorder("wall");
+  stable(w, 0, 1);
+  w.observe(time(4), [target(1, 30), target(2, 90)]);
+  assert.equal(w.status, "ambiguous");
+  w.resume(time(4), false, 1);
+  for (let i = 5; i < 9; i++) w.observe(time(i), [target(2, 90 + i), target(1, 30 + i)]);
+  assert.equal(w.status, "recording");
+  assert.deepEqual([w.segment, w.samples.at(-1).target, w.samples.at(-1).x], [2, 1, 38]);
+  w.observe(time(9), [target(2, 99)]);
+  assert.equal(w.status, "changed");
+  parseWalk(JSON.stringify(w.snapshot()));
+  // A different lone person right after confirming is not accepted silently.
+  w.resume(time(9), false, 1);
+  w.observe(time(10), [target(2, 99)]);
+  assert.equal(w.status, "changed");
 });
